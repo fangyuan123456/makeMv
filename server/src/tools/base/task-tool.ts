@@ -14,7 +14,7 @@ import { EventEmitter } from 'events';
 import { tool } from 'ai';
 import { z } from 'zod';
 import type { Workflow } from '@mastra/core/workflows';
-import { withRunContext } from '../../workflow-engine/run-context.js';
+import { withRunContext } from '../../utils/run-context.js';
 
 /**
  * 任务工具双阶段回调契约
@@ -177,7 +177,7 @@ export abstract class BaseTaskTool<TInput, TOutput> extends EventEmitter {
         const workflow = this.buildWorkflow(input);
 
         // 2. 启动执行并透传 input 与 context (同时兼容 Mastra triggerData 与 inputData)
-        const run = workflow.createRun();
+        const run = await workflow.createRun();
         const payload = {
           ...input,
           abortSignal: options?.abortSignal,
@@ -193,30 +193,34 @@ export abstract class BaseTaskTool<TInput, TOutput> extends EventEmitter {
           },
           async () => {
             return await run.start({
-              triggerData: payload,
               inputData: payload,
-            } as any);
+            });
           }
         );
 
-        // 3. 提取执行结果：兼容 Mastra Workflow 原生 runResult (results[stepId].output) 与直接结果结构
+        // 3. 提取执行结果：基于 Mastra 1.86.0 原生 runResult (status / result / steps)
         let finalData: any = runResult;
         if (runResult && typeof runResult === 'object') {
+          if ((runResult as any).status === 'failed') {
+            const errObj = (runResult as any).error;
+            throw new Error(errObj?.message || String(errObj || '工作流执行失败'));
+          }
+          const stepsMap = (runResult as any).steps;
           if ((runResult as any).result !== undefined) {
             finalData = (runResult as any).result;
-          } else if ((runResult as any).results && typeof (runResult as any).results === 'object') {
-            const resultsObj = (runResult as any).results;
-            const stepKeys = Object.keys(resultsObj);
+          } else if (stepsMap && typeof stepsMap === 'object') {
+            const stepKeys = Object.keys(stepsMap);
             if (stepKeys.length > 0) {
               // 刚性遍历每个工序，若有任何中间工序失败，立即阻断
               for (const key of stepKeys) {
-                const stepRes = resultsObj[key];
+                const stepRes = stepsMap[key];
                 if (stepRes?.status === 'failed') {
-                  throw new Error(stepRes.error || `工序步骤 [${key}] 执行失败`);
+                  const errMsg = stepRes.error?.message || stepRes.error || `工序步骤 [${key}] 执行失败`;
+                  throw new Error(errMsg);
                 }
               }
               const lastKey = stepKeys[stepKeys.length - 1];
-              const stepResult = resultsObj[lastKey];
+              const stepResult = stepsMap[lastKey];
               finalData = stepResult?.output !== undefined ? stepResult.output : stepResult;
             }
           }

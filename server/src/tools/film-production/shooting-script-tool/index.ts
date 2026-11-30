@@ -13,17 +13,12 @@ import {
   ShootingScriptOutputSchema,
   type ShootingScriptInput,
   type ShootingScriptOutput,
-} from './schema.js';
-import {
-  ShootingScriptModifierInputSchema,
-  type ShootingScriptModifierInput,
-} from './modifier/index.js';
+} from './steps/01-shooting-script/schema.js';
+import { type ShootingScriptModifierInput } from './modifier/index.js';
 
-export * from './schema.js';
+export * from './steps/01-shooting-script/index.js';
 export * from './modifier/index.js';
 export * from './workflow.js';
-export * from './step.js';
-export * from './prompt.js';
 
 export class ShootingScriptTool extends BaseTaskTool<
   ShootingScriptInput | ShootingScriptModifierInput,

@@ -392,7 +392,7 @@ export const VisualInspectorPanel: React.FC<VisualInspectorPanelProps> = ({
   };
 
   return (
-    <aside className="absolute top-4 right-4 bottom-4 w-[420px] max-w-[calc(100vw-2rem)] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-3xl shadow-xl z-30 flex flex-col overflow-hidden animate-in slide-in-from-right-4 duration-200 select-none">
+    <aside className="absolute top-4 left-4 bottom-4 w-[420px] max-w-[calc(100vw-2rem)] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-3xl shadow-xl z-30 flex flex-col overflow-hidden animate-in slide-in-from-left-4 duration-200 select-none">
       {/* 顶部标题与关闭 */}
       <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
         <div className="flex items-center space-x-2.5 overflow-hidden">

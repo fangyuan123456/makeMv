@@ -30,7 +30,6 @@ export function buildEntitySpecModifyPrompt(params: {
     artStyle,
     storyMarkdown,
     knownCharacters,
-    knownLocations,
     knownItems,
   } = params;
 

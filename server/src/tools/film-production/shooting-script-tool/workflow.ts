@@ -4,8 +4,9 @@
  */
 
 import { Workflow } from '@mastra/core/workflows';
-import { ShootingScriptInputSchema } from './schema.js';
-import { shootingScriptStep } from './step.js';
+import { z } from 'zod';
+import { ShootingScriptInputSchema } from './steps/01-shooting-script/schema.js';
+import { shootingScriptStep } from './steps/01-shooting-script/step.js';
 import {
   ShootingScriptModifierInputSchema,
   shootingScriptModifierStep,
@@ -13,18 +14,20 @@ import {
 
 export function createShootingScriptWorkflow() {
   return new Workflow({
-    name: 'shooting-script-workflow',
-    triggerSchema: ShootingScriptInputSchema,
+    id: 'shooting-script-workflow',
+    inputSchema: ShootingScriptInputSchema,
+    outputSchema: z.any()
   })
-    .step(shootingScriptStep)
+    .then(shootingScriptStep)
     .commit();
 }
 
 export function createShootingScriptModifierWorkflow() {
   return new Workflow({
-    name: 'shooting-script-modifier-workflow',
-    triggerSchema: ShootingScriptModifierInputSchema,
+    id: 'shooting-script-modifier-workflow',
+    inputSchema: ShootingScriptModifierInputSchema,
+    outputSchema: z.any()
   })
-    .step(shootingScriptModifierStep)
+    .then(shootingScriptModifierStep)
     .commit();
 }

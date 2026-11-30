@@ -7,7 +7,7 @@ import { taskToolRegistry } from './task-registry.js';
 import { taskStore } from './task-store.js';
 import './asset-sync.js';
 import { ProjectStore } from '../project-store/ProjectStore.js';
-import { ConcurrencyPool, KeyedLockManager } from '../workflow-engine/concurrency.js';
+import { ConcurrencyPool, KeyedLockManager } from '../utils/concurrency.js';
 import { config } from '../utils/config.js';
 import type { TaskRecord, TaskFailureRecord } from './types.js';
 import {
@@ -19,6 +19,7 @@ export interface DispatchTaskParams {
   projectId: string;
   toolName: string;
   input: Record<string, any>;
+  parentTaskId?: string;
   idempotencyKey?: string;
   recoveryAttempts?: number;
   replacesTaskId?: string;
@@ -185,7 +186,7 @@ export class TaskDispatcher {
   }
 
   /**
-   * 取消指定正在执行的任务
+   * 取消指定正在执行的任务（若为父级 Plan 任务，同步级联取消其下所有活跃子任务）
    */
   public cancel(taskId: string): boolean {
     const controller = this.abortControllers.get(taskId);
@@ -197,11 +198,86 @@ export class TaskDispatcher {
       this.abortControllers.delete(taskId);
     }
 
+    let cancelledAny = false;
+    if (task.toolName === 'director.master_plan') {
+      const children = taskStore.getTasksByProject(task.projectId).filter((t) => t.parentTaskId === taskId);
+      for (const child of children) {
+        if (child.status === 'pending' || child.status === 'running') {
+          if (this.cancel(child.taskId)) cancelledAny = true;
+        }
+      }
+    }
+
     if (task.status === 'pending' || task.status === 'running') {
       this.finishTask(task, 'cancelled', '任务已取消');
       return true;
     }
-    return false;
+    return cancelledAny;
+  }
+
+  public createPlanTask(params: {
+    projectId: string;
+    title: string;
+    totalSteps: number;
+    input?: Record<string, any>;
+    idempotencyKey?: string;
+  }): TaskRecord {
+    const { projectId, title, totalSteps, input = {}, idempotencyKey } = params;
+    if (idempotencyKey) {
+      const existing = taskStore.findByIdempotencyKey(projectId, idempotencyKey);
+      if (existing) return existing;
+    }
+    const now = Date.now();
+    const taskId = `task_director_master_plan_${now}_${Math.random().toString(36).substring(2, 6)}`;
+    const planTask: TaskRecord = {
+      taskId,
+      projectId,
+      toolName: 'director.master_plan',
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+      retryCount: 0,
+      maxRetries: 0,
+      status: 'running',
+      progress: {
+        current: 0,
+        total: Math.max(1, totalSteps),
+        percent: 0,
+        message: title,
+      },
+      input: idempotencyKey ? { ...input, __idempotencyKey: idempotencyKey } : input,
+      createdAt: now,
+      startedAt: now,
+    };
+    taskStore.saveTask(planTask);
+    return planTask;
+  }
+
+  public syncPlanTaskAggregate(
+    parentTaskId: string,
+    aggregate: {
+      taskStatus: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+      taskProgress: { current: number; total: number; percent: number; message: string };
+      taskDurationMs?: number;
+      taskError?: string;
+    }
+  ): TaskRecord | null {
+    const planTask = taskStore.getTask(parentTaskId);
+    if (!planTask) return null;
+    const isTerminal =
+      aggregate.taskStatus === 'completed' ||
+      aggregate.taskStatus === 'failed' ||
+      aggregate.taskStatus === 'cancelled';
+    const updated: TaskRecord = {
+      ...planTask,
+      status: aggregate.taskStatus,
+      progress: aggregate.taskProgress,
+      error: aggregate.taskError,
+      ...(aggregate.taskDurationMs !== undefined ? { durationMs: aggregate.taskDurationMs } : {}),
+      ...(isTerminal
+        ? { completedAt: planTask.completedAt || Date.now() }
+        : { completedAt: undefined }),
+    };
+    taskStore.saveTask(updated);
+    return updated;
   }
 
   public async retry(taskId: string): Promise<TaskRecord> {
@@ -227,6 +303,7 @@ export class TaskDispatcher {
       projectId: task.projectId,
       toolName: task.toolName,
       input,
+      ...(task.parentTaskId ? { parentTaskId: task.parentTaskId } : {}),
       idempotencyKey: retryKey,
       recoveryAttempts: task.recoveryAttempts,
       replacesTaskId: task.taskId,
@@ -283,6 +360,7 @@ export class TaskDispatcher {
       taskId,
       projectId,
       toolName,
+      ...(params.parentTaskId ? { parentTaskId: params.parentTaskId } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(params.replacesTaskId ? { replacesTaskId: params.replacesTaskId } : {}),
       ...(params.recoveryAttempts ? { recoveryAttempts: params.recoveryAttempts } : {}),

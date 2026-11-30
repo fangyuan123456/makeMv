@@ -19,26 +19,25 @@
 
 - 前端使用 React 18、Vite、TypeScript，工作台位于 `client/src/components/studio/`。对话入口包括 `client/src/lib/DirectorConversation.ts` 和 `client/src/hooks/useDirectorChatFlow.ts`；HTTP 封装位于 `client/src/lib/api.ts`。
 - 服务端入口为 `server/src/index.ts`，HTTP 路由和服务位于 `server/src/api/`。
-- `server/src/agents/registry.ts` 的 `AgentFactory` 创建 `PlannerAgent`、`LookdevAgent`、`StoryboardAgent` 或 `GenericAgent`。
-- `server/src/agents/runtime/runner.ts` 的 `AgentRunner` 基于 Mastra Agent 与 AI SDK 管理流式对话、上下文和意图。当前 `server/src/mastra.ts` 只导出空配置的 Mastra 容器，不能将业务调度归因于该文件。
-- 领域目录中的 `prompt.ts`、`context.ts`、`capabilities.ts` 分别提供角色规范、状态上下文和可用工具。公共意图规则在 `runtime/intent-policy.ts`；意图工具、解析和修复在 `intent-tool.ts`、`intent-resolver.ts`、`intent-repair.ts`。
-- `runtime/stream-merger.ts` 合并自然语言流和工具回复；`viewport-observer.ts` 与 `server/src/llm/vision-perception.ts` 处理视口及图片上下文。排查提示词时同时检查动态装配内容。
-- 会话由 `runtime/session-store.ts` 的 `AgentSessionStore` 按项目和会话管理；批准逻辑在 `runtime/approval-service.ts`。不要将所有会话存储职责归给 `ProjectStore`。
-- SDK 消息适配在 `server/src/mastra-compat/streamAgent.ts`。按实际协议处理消息，不对所有内部记录强制套用简单的 user/assistant 交替规则。
+- `server/src/director/director.ts` 的 `DirectorAgent` 作为唯一 AI 总导演，基于 Mastra Agent 与 AI SDK 统一管理流式对话、上下文、意图与单卡联合计划书调度；`server/src/mastra.ts` 注册 `DirectorAgent` 与标准 Mastra Workflows。
+- 领域能力与状态读取包位于 `server/src/director/domains/`（`planner.ts`、`lookdev.ts`、`storyboard.ts`、`game-assembly.ts`）。意图工具、漏斗策略、解析与自愈在 `server/src/director/intent.ts`。
+- `server/src/director/context.ts` 处理流式对白合并、视口及视觉上下文感知与任务健康快照；`server/src/llm/vision-perception.ts` 提供 VLM 视觉感知。
+- 会话、提案批准与闸门配置由 `server/src/director/session-store.ts` 管理；联合计划跨阶段推进与复盘由 `server/src/director/plan-orchestrator.ts` 负责。
+- SDK 消息与工具适配在 `server/src/llm/compat/streamAgent.ts`。按实际协议处理消息，不对所有内部记录强制套用简单的 user/assistant 交替规则。
 
 ### 2.2 任务执行与资产存储
 
 - `server/src/task-engine/task-registry.ts` 注册任务工具；工具的 `toolName` 和 Schema 是身份与参数依据。
 - `task-store.ts` 保存任务状态，`task-dispatcher.ts` 执行调度，`plan-waves.ts` 按工具及目标互斥边界划分波次，`task-failure.ts` 处理失败分类。恢复与重试能力以实现为准，不承诺任意步骤断点续跑。
 - `server/src/tools/base/task-tool.ts` 的 `BaseTaskTool` 统一回调、进度、执行上下文和子工具组合。具体工具可使用 Mastra Workflow/Step，并调用文本模型或媒体服务。
-- `server/src/workflow-engine/` 当前提供运行上下文与并发辅助，不是旧版统一八工序审批状态机。
+- `server/src/utils/concurrency.ts` 与 `server/src/utils/run-context.ts` 提供运行上下文与并发辅助；`server/src/utils/state-engine.ts` 提供文本游戏状态机引擎。
 - `server/src/project-store/ProjectStore.ts` 管理项目与资产；`task-engine/asset-sync.ts` 同步产物；`project-store/freshness.ts` 管理新鲜度，`shot-frame-versions.ts` 管理镜头帧版本。
 - 资产契约在 `server/src/project-store/contracts/`，任务契约在 `task-engine/types.ts`，工具输入输出契约在对应工具目录。修改字段时同步生产、持久化、消费和相关测试。
 - 复用现有存储入口，避免重复状态源；纯计算函数可显式传参，不要求所有函数直接读写全局单例。
 
 ## 3. 当前制作工序
 
-下表用于导航；运行时能力以各 Agent 的 `capabilities.ts`、工具 Schema 和 `runtime/pipeline.ts` 为准，不在多处提示词重复维护参数协议。
+下表用于导航；运行时能力以 `server/src/director/domains/` 能力包、工具 Schema 和 `server/src/director/plan-orchestrator.ts` 为准，不在多处提示词重复维护参数协议。
 
 | 领域 | 工序与工具 |
 | --- | --- |

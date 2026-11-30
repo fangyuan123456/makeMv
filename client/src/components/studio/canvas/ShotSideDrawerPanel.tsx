@@ -135,7 +135,7 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
 
   return (
     <aside
-      className="absolute top-4 right-4 bottom-4 z-40 w-[450px] max-w-[calc(100vw-2rem)] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-3xl shadow-xl flex flex-col overflow-hidden overscroll-contain animate-in slide-in-from-right-4 duration-200 select-none"
+      className="absolute top-4 left-4 bottom-4 z-40 w-[450px] max-w-[calc(100vw-2rem)] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-3xl shadow-xl flex flex-col overflow-hidden overscroll-contain animate-in slide-in-from-left-4 duration-200 select-none"
       onMouseDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >

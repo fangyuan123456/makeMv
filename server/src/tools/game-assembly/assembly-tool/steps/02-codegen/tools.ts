@@ -61,7 +61,7 @@ export function createCoderVfsTools(vfs: VirtualFS, gameAssemblyDir?: string) {
     inputSchema: z.object({
       path: z.string().describe('文件相对路径'),
     }),
-    execute: async ({ context }) => {
+    execute: async (context: any) => {
       const target = normalizeVfsPath(context.path);
       if (!target || target === '.') {
         return { files: vfs.list() };
@@ -89,7 +89,7 @@ export function createCoderVfsTools(vfs: VirtualFS, gameAssemblyDir?: string) {
       path: z.string().describe('目标相对路径，如 style.css、js/main.js 或自定义模块 js/hud.js'),
       content: z.string().describe('完整纯 JS/CSS 源码'),
     }),
-    execute: async ({ context }) => {
+    execute: async (context: any) => {
       const target = normalizeVfsPath(context.path);
       if (isProtectedPath(target)) {
         return { ok: false, error: `禁止修改系统底座或数据契约: ${target}` };
@@ -107,7 +107,7 @@ export function createCoderVfsTools(vfs: VirtualFS, gameAssemblyDir?: string) {
       target: z.string().describe('需要替换的精确原始文本片段'),
       replacement: z.string().describe('替换后的新文本'),
     }),
-    execute: async ({ context }) => {
+    execute: async (context: any) => {
       const filePath = normalizeVfsPath(context.path);
       if (isProtectedPath(filePath)) {
         return { ok: false, error: `禁止修改系统文件: ${filePath}` };
@@ -130,7 +130,7 @@ export function createCoderVfsTools(vfs: VirtualFS, gameAssemblyDir?: string) {
     inputSchema: z.object({
       path: z.string().describe('要删除的文件相对路径'),
     }),
-    execute: async ({ context }) => {
+    execute: async (context: any) => {
       const filePath = normalizeVfsPath(context.path);
       if (isProtectedPath(filePath) || filePath === 'js/main.js' || filePath === 'style.css') {
         return { ok: false, error: `禁止删除核心文件: ${filePath}` };
@@ -161,7 +161,7 @@ export function createCoderVfsTools(vfs: VirtualFS, gameAssemblyDir?: string) {
       aspect: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).optional().describe('宽高比，默认 icon=1:1，background=16:9'),
       style: z.string().optional().describe('可选画风修饰词'),
     }),
-    execute: async ({ context }) => {
+    execute: async (context: any) => {
       if (!gameAssemblyDir) {
         return { ok: false, error: '未配置物理输出目录，无法生成图像资产' };
       }

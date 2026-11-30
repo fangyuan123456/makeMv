@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { StoryboardAgent } from '../src/agents/storyboard/agent.js';
+import { DirectorAgent } from '../src/director/director.js';
 
-test('StoryboardAgent stream capability verification', async () => {
-  const agent = new StoryboardAgent({
+test('DirectorAgent stream capability verification', async () => {
+  const agent = new DirectorAgent({
     projectId: 'test_engine_proj_001',
     clipId: 'c1',
   });

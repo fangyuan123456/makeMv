@@ -8,7 +8,7 @@ import {
   ShootingScriptEnvironmentLockSchema,
   ShootingScriptActionBeatSchema,
 } from '../../../../project-store/contracts/film-production/film-spec.js';
-import { ShootingScriptOutputSchema } from '../schema.js';
+import { ShootingScriptOutputSchema } from '../steps/01-shooting-script/schema.js';
 
 export const ShootingScriptModificationItemSchema = z.object({
   action: z.enum(['add', 'delete', 'update']).describe('操作类型：add=新增动作节拍，delete=删除节拍，update=更新已有节拍'),

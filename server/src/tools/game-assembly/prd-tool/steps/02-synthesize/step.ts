@@ -33,13 +33,15 @@ export const synthesizePrdStep = createStep({
   description: '将提取出的分幕与选项组装为标准 Universal PRD、生成拓扑图谱并执行图论闭环门禁',
   inputSchema: ExtractedScriptStructureSchema,
   outputSchema: ScriptToPrdOutputSchema,
-  execute: async ({ context }) => {
-    const ctx = (context as any) || {};
+  execute: async (context: any) => {
+    const rawArg = (context as any) || {};
+    const ctx = (rawArg.context && !rawArg.getStepResult && !rawArg.inputData ? rawArg.context : rawArg) || {};
     const stepOutput =
       ctx.getStepResult?.('extract-script-structure') ||
+      ctx.inputData ||
       ctx.steps?.['extract-script-structure']?.output ||
       ctx;
-    const raw: ExtractedScriptStructure = (stepOutput?.clips ? stepOutput : ctx.clips ? ctx : ctx.triggerData) || {};
+    const raw: ExtractedScriptStructure = (stepOutput?.clips ? stepOutput : ctx.clips ? ctx : {}) as ExtractedScriptStructure;
 
     const gameTitle = raw.title || '未命名互动影游';
     const rawClips = raw.clips || [];

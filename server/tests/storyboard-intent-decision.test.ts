@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
-import { StoryboardAgent } from '../src/agents/storyboard/agent.js';
-import { getStoryboardContext } from '../src/agents/storyboard/context.js';
+import { DirectorAgent } from '../src/director/director.js';
+import { getStoryboardContext } from '../src/director/domains/storyboard.js';
 import { shotVideoTool } from '../src/tools/film-production/shot-video-tool/index.js';
 import { shootingScriptTool } from '../src/tools/film-production/shooting-script-tool/index.js';
 
@@ -42,7 +42,7 @@ test('验证分镜总导演通用意图决策与视频推演闭环 (Universal Sh
     clips: [{ id: 'c1', title: '星舰指挥室' }],
   });
 
-  const agent = new StoryboardAgent({ projectId, clipId: 'c1' });
+  const agent = new DirectorAgent({ projectId, clipId: 'c1' });
 
   await t.test('1. 上下文事实注入完整性：消除 80 字符截断，完整呈现首帧原词供导演事实审校', () => {
     const context = getStoryboardContext(projectId, 'c1');
@@ -50,10 +50,10 @@ test('验证分镜总导演通用意图决策与视频推演闭环 (Universal Sh
     assert.ok(!context.shotsSummary.includes('...'), '不应存在 slice(0, 80) 后的省略号截断');
   });
 
-  await t.test('2. 系统提示词规则矩阵：明确影视三级解耦决策漏斗与单一目标派发', () => {
-    const sysPrompt = (agent as any).assembleSystemPrompt();
-    assert.ok(sysPrompt.includes('诉求精准定位'), '系统提示词中必须包含精准定位');
-    assert.ok(sysPrompt.includes('视频动态渲染'), '必须包含视频渲染诉求');
+  await t.test('2. 系统提示词规则矩阵：明确导演意图决策漏斗与工具编目', async () => {
+    const sysPrompt = await agent.buildFullSystemPrompt();
+    assert.ok(sysPrompt.includes('导演意图决策漏斗'), '系统提示词中必须包含意图决策漏斗');
+    assert.ok(sysPrompt.includes('可用能力编目'), '系统提示词中必须包含可用能力编目');
     assert.ok(sysPrompt.includes(shotVideoTool.toolName), '系统提示词必须包含 shotVideoTool');
     assert.ok(sysPrompt.includes(shootingScriptTool.toolName), '系统提示词必须包含 shootingScriptTool');
   });

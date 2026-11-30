@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ProjectStore } from '../../../project-store/ProjectStore.js';
 import type { GlobalEntities, PoseConstraint } from '../../../project-store/contracts/film-production/lookdev.js';
-import { atomicWriteJsonSync } from '../../../utils/atomicFile.js';
 import { imageGenerateTool } from '../../media/image-generate.tool.js';
-import { isAbortError } from '../../../workflow-engine/run-context.js';
+import { isAbortError } from '../../../utils/run-context.js';
 import type { TaskExecutionContext } from '../../base/task-tool.js';
 import { compileVisualEditPrompt, type VisualEditPrompt } from '../shared/visual-edit-prompt.js';
 import type { LookdevTarget } from './steps/01-render/schema.js';
@@ -84,13 +83,13 @@ export async function renderLookdevTarget(
   // 必须保持 denoise: 1.0 走完完整采样步数，严禁在采样中途 50% 截断导致 VAE 解码出纯灰褐色高频噪点
   const effectiveDenoise = 1.0;
   try {
-    const result = await (imageGenerateTool.execute as any)({ context: {
+    const result = await (imageGenerateTool.execute as any)({
       projectId, prompt: prompt.text, negativePrompt: prompt.negative,
       referenceImageUrls: referenceUrls,
       denoise: effectiveDenoise,
       mode: profile.mode(Boolean(referenceUrls?.length)), size: profile.size,
       subfolder: profile.subfolder, customFilename: `${id}_${versionId}`,
-    } });
+    });
     const mediaUrl = result?.mediaUrl || result?.imageUrl;
     if (!result?.success || !mediaUrl) throw new Error(result?.error || '未返回有效媒体链接');
 

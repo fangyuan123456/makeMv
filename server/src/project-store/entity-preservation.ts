@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ProjectStore } from './ProjectStore.js';
-import { atomicWriteJsonSync, safeReadJsonSync } from '../utils/atomicFile.js';
+import { atomicWriteJsonSync } from '../utils/atomicFile.js';
 
 function extractVersionMetaFromFile(file: string): { versionId: string; createdAt: string } {
   // 现代规范：_v_1795146173537_vbhx.png -> versionId: v_1795146173537_vbhx

@@ -21,7 +21,6 @@ import {
   retryTask,
 } from '../../../../lib/api.js';
 import { isEntityTaskRunning, getEntityTaskStatus } from '../../../../lib/taskUtils.js';
-import { DirectorFloatingBubble } from '../../chat/DirectorFloatingBubble.js';
 import { useReportFocus } from '../../../../hooks/StudioFocusContext.js';
 import type { MediaLightboxItem } from './MediaLightboxModal.js';
 import { SubCanvasSwitcher, type SubCanvasOption } from '../../canvas/SubCanvasSwitcher.js';
@@ -100,8 +99,6 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
   const [upscaleMultiplier, setUpscaleMultiplier] = useState<2 | 4>(2);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const autoExtractionProjectRef = useRef<string | null>(null);
-  const autoSpecEntitiesRef = useRef<Set<string>>(new Set());
   const pendingUploadTargetRef = useRef<{ type: 'character' | 'location' | 'item'; id: string } | null>(null);
 
   const entities = projectData?.entities || projectData?.artifacts?.lookdev_entities;
@@ -123,19 +120,6 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
       t.toolName === 'film.asset_manifest'
   );
 
-  // 首次进入若无角色且未提取，自动触发清单提取
-  useEffect(() => {
-    if (characters.length === 0 && !isExtracting && autoExtractionProjectRef.current !== projectId) {
-      autoExtractionProjectRef.current = projectId;
-      console.log('[LookdevCanvas] 首次进入定妆画布，自动提取全剧角色与场景清单...');
-      onRunTool('film.asset_manifest', {
-        __idempotencyKey: `lookdev:auto-extraction:${projectId}`,
-      })
-        .then(() => onRefreshProject?.())
-        .catch((err) => console.warn('[LookdevCanvas] 自动提取视觉资产失败:', err));
-    }
-  }, [projectId, characters.length, isExtracting]);
-
   // 判断指定实体是否正在推演特征规格 (film.entity_spec)
   const isEntitySpecExtracting = (kind: 'character' | 'location' | 'item', entity: any): boolean => {
     if (!entity) return false;
@@ -150,50 +134,6 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
       name: entity.name,
     });
   };
-
-  // 清单提取完成后，自动为尚未具备完整提示词与视觉规格的实体并发下发特征推演任务
-  useEffect(() => {
-    if (isExtracting || !projectId) return;
-
-    const allEntitiesToSpec: Array<{ kind: 'character' | 'location' | 'item'; id: string; name: string }> = [];
-
-    characters.forEach((char: any) => {
-      const id = char.characterId || char.id;
-      if (id && (!char.promptZh || !char.promptZh.trim()) && !isEntitySpecExtracting('character', char) && !autoSpecEntitiesRef.current.has(id)) {
-        allEntitiesToSpec.push({ kind: 'character', id, name: char.name });
-      }
-    });
-
-    locations.forEach((loc: any) => {
-      const id = loc.locationId || loc.id;
-      if (id && (!loc.promptZh || !loc.promptZh.trim()) && !isEntitySpecExtracting('location', loc) && !autoSpecEntitiesRef.current.has(id)) {
-        allEntitiesToSpec.push({ kind: 'location', id, name: loc.name });
-      }
-    });
-
-    items.forEach((item: any) => {
-      const id = item.itemId || item.id;
-      if (id && (!item.promptZh || !item.promptZh.trim()) && !isEntitySpecExtracting('item', item) && !autoSpecEntitiesRef.current.has(id)) {
-        allEntitiesToSpec.push({ kind: 'item', id, name: item.name });
-      }
-    });
-
-    if (allEntitiesToSpec.length === 0) return;
-
-    allEntitiesToSpec.forEach((item) => {
-      autoSpecEntitiesRef.current.add(item.id);
-      console.log(`[LookdevCanvas] 自动触发实体 [${item.name}] (${item.kind}) 特征规格推演...`);
-      onRunTool('film.entity_spec', {
-        projectId,
-        targetKind: item.kind,
-        targetId: item.id,
-        name: item.name,
-        __idempotencyKey: `lookdev:auto-spec:${projectId}:${item.kind}:${item.id}`,
-      })
-        .then(() => onRefreshProject?.())
-        .catch((err) => console.warn(`[LookdevCanvas] 自动提取实体 [${item.name}] 特征规格失败:`, err));
-    });
-  }, [projectId, isExtracting, characters, locations, items]);
 
   // 判断指定实体是否正在执行 SeedVR2 高清超分
   const isEntityUpscaling = (kind: 'character' | 'location' | 'item', entityId?: string): boolean => {
@@ -1175,7 +1115,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
 
       {/* ──────────────── 4. 右侧独立查看抽屉 (Inspector SSOT，专注大图、历史版本与提示词，无多余修改面板) ──────────────── */}
       {activeSelectedEntity && (
-        <aside className="fixed top-0 right-0 w-[420px] h-full bg-white/95 backdrop-blur-xl border-l border-slate-200/90 shadow-2xl z-40 flex flex-col animate-in slide-in-from-right duration-200 select-none">
+        <aside className="absolute top-0 left-0 w-[420px] h-full bg-white/95 backdrop-blur-xl border-r border-slate-200/90 shadow-2xl z-40 flex flex-col animate-in slide-in-from-left duration-200 select-none">
           {/* 顶部标题栏 */}
           <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80 shrink-0">
             <div className="flex items-center space-x-2.5 truncate">
@@ -1727,14 +1667,6 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
           </div>
         </aside>
       )}
-
-      {/* 视觉定妆空间专属 AI 协作者 (LookdevCopilot) */}
-      <DirectorFloatingBubble
-        mode="lookdev"
-        projectId={projectId}
-        tasks={tasks}
-        onRefreshProject={onRefreshProject}
-      />
     </div>
   );
 };

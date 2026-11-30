@@ -9,7 +9,7 @@ import path from 'path';
 import { GDDSchema, type GDDArtifact } from '../src/agents/planner/schema.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
 import { executeBuildTextGameStep } from '../src/workflows/steps/build-text-game.step.js';
-import { TextGameRuntimeEngine } from '../src/runtime/state-engine.js';
+import { TextGameRuntimeEngine } from '../src/utils/state-engine.js';
 import { LLMProvider, MockLanguageModel } from '../src/llm/index.js';
 import { StoryGraphSvgRenderer } from '../src/media/index.js';
 

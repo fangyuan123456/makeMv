@@ -10,9 +10,13 @@
  * 5. 失败态具备错误诊断与一键重试按钮。
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import type { TaskRecord } from '../../../types/index.js';
-import type { ConversationMessage } from '../../../lib/DirectorConversation.js';
+import type {
+  ConversationMessage,
+  PlanStepArtifactRef,
+} from '../../../lib/DirectorConversation.js';
+import { PlanHierarchyTree } from './PlanHierarchyTree.js';
 import { ProposalCard } from './ProposalCard.js';
 
 export interface DirectorTaskCardProps {
@@ -24,12 +28,66 @@ export interface DirectorTaskCardProps {
   onRetry?: () => void;
   onRetryTask?: (taskId: string) => void;
   onCancelPlan?: (taskIds: string[]) => void;
+  onNavigateArtifact?: (ref: PlanStepArtifactRef) => void;
   directorRoleName?: string;
   progressGradientClass?: string;
   onApproveProposal?: (messageId: string) => void;
   isApproving?: boolean;
   isStreaming?: boolean;
   isTaskRunning?: boolean;
+  hideSpeech?: boolean;
+  hideProposal?: boolean;
+}
+
+function inferArtifactRef(toolName?: string, params: Record<string, any> = {}): PlanStepArtifactRef | undefined {
+  if (!toolName) return undefined;
+  if (toolName.startsWith('planner.')) {
+    return { tab: 'planner', label: '查看剧本与拓扑', targetKind: 'screenplay' };
+  }
+  if (
+    toolName === 'film.asset_manifest' ||
+    toolName === 'film.entity_spec' ||
+    toolName === 'film.lookdev' ||
+    toolName === 'film.image_upscale'
+  ) {
+    const targetKind =
+      params.targetKind === 'character' || params.targetKind === 'location' || params.targetKind === 'item'
+        ? params.targetKind
+        : undefined;
+    const label =
+      toolName === 'film.asset_manifest'
+        ? '查看资产清单'
+        : toolName === 'film.entity_spec'
+        ? '查看视觉规格'
+        : toolName === 'film.image_upscale'
+        ? '查看超分结果'
+        : '查看定妆图';
+    return {
+      tab: 'visual',
+      label,
+      ...(targetKind ? { targetKind } : {}),
+      ...(typeof params.targetId === 'string' ? { targetId: params.targetId } : {}),
+    };
+  }
+  if (toolName === 'film.shooting_script' || toolName.startsWith('film.shot_')) {
+    const clipId = typeof params.clipId === 'string' ? params.clipId : undefined;
+    const shotId = typeof params.shotId === 'string' ? params.shotId : undefined;
+    return {
+      tab: 'visual',
+      label: toolName === 'film.shooting_script' ? '查看分幕台本' : shotId ? `定位到 ${shotId}` : '查看分镜',
+      targetKind: toolName === 'film.shooting_script' ? 'clip' : 'shot',
+      ...(clipId ? { clipId } : {}),
+      ...(shotId ? { shotId } : {}),
+    };
+  }
+  if (toolName.startsWith('game.')) {
+    return {
+      tab: 'game',
+      label: toolName === 'game.prd' ? '查看游戏 PRD' : '试玩互动成片',
+      targetKind: toolName === 'game.prd' ? 'prd' : 'game',
+    };
+  }
+  return undefined;
 }
 
 export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
@@ -41,12 +99,15 @@ export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
   onRetry,
   onRetryTask,
   onCancelPlan,
+  onNavigateArtifact,
   directorRoleName = 'AI 导演',
   progressGradientClass = 'from-indigo-500 via-indigo-600 to-purple-600',
   onApproveProposal,
   isApproving,
   isStreaming,
   isTaskRunning,
+  hideSpeech = false,
+  hideProposal = false,
 }) => {
   const hasPlanSteps = Array.isArray(msg.planSteps) && msg.planSteps.length > 0;
   const resolvedPlanSteps = hasPlanSteps
@@ -113,6 +174,12 @@ export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
     return '🎬';
   };
 
+  const singleTaskArtifactRef = useMemo(() => {
+    if (hasPlanSteps || !isCompleted) return undefined;
+    const params = (liveTask?.input || msg.proposal?.params || {}) as Record<string, any>;
+    return inferArtifactRef(msg.taskTool || liveTask?.toolName, params);
+  }, [hasPlanSteps, isCompleted, liveTask, msg.proposal, msg.taskTool]);
+
   return (
     <div className="flex flex-col items-start space-y-1.5 w-full">
       <div className="flex items-center space-x-1.5 px-1">
@@ -155,6 +222,15 @@ export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
                 {durationSec ? <span className="font-mono text-[9px] text-emerald-600/80">({durationSec}s)</span> : null}
               </span>
             )}
+            {singleTaskArtifactRef && onNavigateArtifact && (
+              <button
+                type="button"
+                onClick={() => onNavigateArtifact(singleTaskArtifactRef)}
+                className="px-2 py-0.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-[10px] font-semibold cursor-pointer transition"
+              >
+                {singleTaskArtifactRef.label} ↗
+              </button>
+            )}
             {isFailed && (
               <span className="flex items-center space-x-1 px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-medium">
                 <span>{hasPlanSteps ? `⚠ 部分失败 (${planCompletedCount}/${planTotal})` : '✕ 执行失败'}</span>
@@ -169,7 +245,7 @@ export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
         </div>
 
         {/* 2. 前置授权与说明对白（严格位于进度条上方） */}
-        {preSpeech && (
+        {!hideSpeech && preSpeech && (
           <div className="whitespace-pre-wrap leading-relaxed text-slate-800">
             {preSpeech}
           </div>
@@ -185,105 +261,41 @@ export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
           </div>
         )}
 
-        {/* 3.5 多步 Plan 子任务执行清单 */}
+        {/* 3.5 Plan-and-Execute 三层折叠执行树（阶段 → Tool → 具体实例） */}
         {hasPlanSteps && (
-          <div className="rounded-xl border border-slate-200/80 bg-white/90 divide-y divide-slate-100 max-h-56 overflow-y-auto">
-            {resolvedPlanSteps.map((step, idx) => {
-              const stepSec = step.durationMs ? `${(step.durationMs / 1000).toFixed(1)}s` : '';
-              const canRetryStep =
-                !isRunning &&
-                !isStreamingSummary &&
-                (step.status === 'failed' || step.status === 'cancelled') &&
-                Boolean(onRetryTask);
-              return (
-                <div
-                  key={`${step.taskId}-${idx}`}
-                  className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {step.status === 'completed' && (
-                      <span className="text-emerald-600 font-bold shrink-0" title="已完成">✓</span>
-                    )}
-                    {step.status === 'running' && (
-                      <span className="w-3 h-3 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin shrink-0" title="执行中" />
-                    )}
-                    {step.status === 'pending' && (
-                      <span className="text-slate-400 shrink-0" title="排队中">○</span>
-                    )}
-                    {step.status === 'failed' && (
-                      <span className="text-rose-600 font-bold shrink-0" title="执行失败">✕</span>
-                    )}
-                    {step.status === 'cancelled' && (
-                      <span className="text-amber-600 shrink-0" title="已取消">⏹</span>
-                    )}
-                    <div className="min-w-0">
-                      <div
-                        className={`truncate font-medium ${
-                          step.status === 'pending'
-                            ? 'text-slate-500'
-                            : step.status === 'failed'
-                            ? 'text-rose-700'
-                            : 'text-slate-800'
-                        }`}
-                        title={step.title}
-                      >
-                        {idx + 1}. {step.title}
-                      </div>
-                      {step.status === 'running' && step.progress?.message && (
-                        <div className="text-[10px] text-indigo-600 truncate">
-                          {step.progress.message}
-                        </div>
-                      )}
-                      {step.status === 'failed' && step.error && (
-                        <div className="text-[10px] text-rose-500 truncate" title={step.error}>
-                          {step.error}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="shrink-0 flex items-center gap-1.5">
-                    {step.status === 'completed' && stepSec && (
-                      <span className="text-[10px] font-mono text-slate-400">{stepSec}</span>
-                    )}
-                    {step.status === 'pending' && (
-                      <span className="text-[10px] text-slate-400">排队中</span>
-                    )}
-                    {canRetryStep && (
-                      <button
-                        type="button"
-                        onClick={() => onRetryTask?.(step.taskId)}
-                        className="px-1.5 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 text-[10px] font-semibold cursor-pointer transition"
-                      >
-                        重试
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <PlanHierarchyTree
+            planPhases={msg.metadata?.planPhases || msg.proposal?.planPhases}
+            planSteps={resolvedPlanSteps}
+            isRunning={isRunning}
+            isStreamingSummary={isStreamingSummary}
+            onRetryTask={onRetryTask}
+            onNavigateArtifact={onNavigateArtifact}
+            inferArtifactRef={(toolName) => inferArtifactRef(toolName)}
+          />
         )}
 
-        {(isCompleted || (hasPlanSteps && !isRunning)) && (postSummary || isStreamingSummary) && (
+        {!hideSpeech && (isCompleted || (hasPlanSteps && !isRunning)) && (postSummary || isStreamingSummary) && (
           <div className="border-t border-slate-200/60 my-1" />
         )}
 
         {/* 4. 执行结果与收官复盘（严格位于进度条/清单下方） */}
-        {isStreamingSummary && (
+        {!hideSpeech && isStreamingSummary && (
           <div className="text-slate-800">
             <div className="whitespace-pre-wrap leading-relaxed">{streamingAppendContent}</div>
             <span className="inline-block w-1.5 h-3 bg-indigo-600 ml-1 animate-pulse align-middle"></span>
           </div>
         )}
 
-        {postSummary && !isStreamingSummary && (
+        {!hideSpeech && postSummary && !isStreamingSummary && (
           <div className="whitespace-pre-wrap leading-relaxed text-slate-800">
             {postSummary}
           </div>
         )}
 
         {/* 5. 若本工序在复盘收官时推演产出了下一步新提案，直接内嵌于卡片底部，消灭多余气泡 */}
-        {msg.proposal &&
+        {!hideSpeech &&
+          !hideProposal &&
+          msg.proposal &&
           msg.proposal.action === 'propose' &&
           !msg.proposalResolved &&
           !isStreamingSummary && (

@@ -4,23 +4,26 @@
  */
 
 import { Workflow } from '@mastra/core/workflows';
+import { z } from 'zod';
 import { EntitySpecInputSchema, entitySpecStep } from './steps/01-spec/index.js';
 import { EntitySpecModifierInputSchema, entitySpecModifierStep } from './modifier/index.js';
 
 export function createEntitySpecWorkflow() {
   return new Workflow({
-    name: 'entity-spec-workflow',
-    triggerSchema: EntitySpecInputSchema,
+    id: 'entity-spec-workflow',
+    inputSchema: EntitySpecInputSchema,
+    outputSchema: z.any()
   })
-    .step(entitySpecStep)
+    .then(entitySpecStep)
     .commit();
 }
 
 export function createEntitySpecModifierWorkflow() {
   return new Workflow({
-    name: 'entity-spec-modifier-workflow',
-    triggerSchema: EntitySpecModifierInputSchema,
+    id: 'entity-spec-modifier-workflow',
+    inputSchema: EntitySpecModifierInputSchema,
+    outputSchema: z.any()
   })
-    .step(entitySpecModifierStep)
+    .then(entitySpecModifierStep)
     .commit();
 }

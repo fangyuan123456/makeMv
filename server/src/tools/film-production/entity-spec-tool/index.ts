@@ -11,10 +11,7 @@ import {
   type EntitySpecInput,
   type EntitySpecOutput,
 } from './steps/01-spec/index.js';
-import {
-  EntitySpecModifierInputSchema,
-  type EntitySpecModifierInput,
-} from './modifier/index.js';
+import { type EntitySpecModifierInput } from './modifier/index.js';
 
 export * from './character/index.js';
 export * from './location/index.js';

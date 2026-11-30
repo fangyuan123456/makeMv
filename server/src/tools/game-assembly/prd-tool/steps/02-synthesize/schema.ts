@@ -7,13 +7,8 @@ import { z } from 'zod';
 import {
   UniversalPrdSpecSchema,
   StoryGraphSchema,
-  type UniversalPrdSpec,
-  type StoryGraph,
 } from '../../../../../project-store/contracts/planner/index.js';
-import {
-  ExtractedScriptStructureSchema,
-  type ExtractedScriptStructure,
-} from '../01-extract/schema.js';
+import { ExtractedScriptStructureSchema } from '../01-extract/schema.js';
 
 export const StorySectionItemSchema = z.object({
   title: z.string().describe('分幕/片段标题'),

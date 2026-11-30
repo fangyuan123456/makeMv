@@ -19,7 +19,7 @@ import path from 'node:path';
 import type { ImagePart, TextPart } from 'ai';
 import { config } from '../utils/config.js';
 import { MediaResolver } from '../media/MediaResolver.js';
-import { combineAbortSignals } from '../workflow-engine/run-context.js';
+import { combineAbortSignals } from '../utils/run-context.js';
 
 export interface VisionImageRef {
   mediaUrl: string;

@@ -17,6 +17,8 @@ import {
 import { upsertTaskRecords } from '../../lib/taskUtils.js';
 import { PipelineStepper, type StudioStage } from './PipelineStepper.js';
 import { TaskDrawer } from './TaskDrawer.js';
+import { GlobalDirectorChat } from './chat/GlobalDirectorChat.js';
+import type { PlanStepArtifactRef } from '../../lib/DirectorConversation.js';
 import { PlannerStage } from './stages/PlannerStage.js';
 import { VisualStage } from './stages/VisualStage.js';
 import { GameStage } from './stages/GameStage.js';
@@ -52,6 +54,7 @@ export function StudioApp() {
   const [projectData, setProjectData] = useState<ProjectData | null>(null);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [currentStage, setCurrentStage] = useState<StudioStage>('planner');
+  const [hasChatActivity, setHasChatActivity] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const initializedStageProjectRef = useRef<string | null>(null);
   const selectedProjectIdRef = useRef(currentProjectId);
@@ -234,12 +237,21 @@ export function StudioApp() {
   }, [currentProjectId, refreshCurrentProject]);
 
   // 4. 派发执行任务工具 (异步排队模型，派发成功后立即释放派发锁，由 tasks 驱动各卡片生命周期)
+  // 若当前仍有运行中/排队中的导演计划任务，先向创作者确认暂停后再派发（后端 /api/tasks/run 也会兜底暂停活跃 masterPlan）
   const handleRunTool = async (toolName: string, input: Record<string, any>): Promise<TaskRecord | undefined> => {
     if (!currentProjectId) return undefined;
+    const hasActiveTasks = tasks.some((t) => t.status === 'running' || t.status === 'pending');
+    if (hasActiveTasks) {
+      const confirmed = window.confirm('当前有任务正在执行，手动操作将先暂停正在运行的导演计划，是否继续？');
+      if (!confirmed) return undefined;
+    }
     setIsBusy(true);
     try {
       const task = await runTask(currentProjectId, toolName, input);
       setTasks((prev) => upsertTaskRecords(prev, task));
+      if (hasActiveTasks) {
+        void refreshCurrentProject(currentProjectId);
+      }
       setIsBusy(false);
       return task;
     } catch (err: any) {
@@ -280,6 +292,7 @@ export function StudioApp() {
 
   useEffect(() => {
     setCurrentStage('planner');
+    setHasChatActivity(false);
     initializedStageProjectRef.current = null;
   }, [currentProjectId]);
 
@@ -335,65 +348,107 @@ export function StudioApp() {
     }
   };
 
+  const hasContentArtifacts = Boolean(
+    hasStoryTopology ||
+      hasEntities ||
+      hasStoryboards ||
+      hasGame ||
+      Boolean(activeProject?.artifacts?.outline) ||
+      Boolean(activeProject?.artifacts?.screenplay_markdown) ||
+      tasks.length > 0 ||
+      hasChatActivity
+  );
+
+  const [navigateRequest, setNavigateRequest] = useState<{
+    seq: number;
+    ref: PlanStepArtifactRef;
+  } | null>(null);
+
+  const handleNavigateArtifact = useCallback(
+    (ref: PlanStepArtifactRef) => {
+      const targetStage = ref.tab as StudioStage;
+      if (allowedStage(targetStage) === targetStage) {
+        setCurrentStage(targetStage);
+      }
+      setNavigateRequest((prev) => ({ seq: (prev?.seq || 0) + 1, ref }));
+    },
+    [canEnterGame, canEnterVisual]
+  );
+
   return (
     <StudioFocusProvider>
       <div className="flex flex-col h-screen w-screen bg-slate-50 text-slate-800 font-sans overflow-hidden select-none">
-      {/* 顶部管线步进 */}
-      <PipelineStepper
-        currentStage={visibleStage}
-        onSelectStage={handleSelectStage}
-        canEnterVisual={canEnterVisual}
-        canEnterGame={canEnterGame}
-        hasPrd={hasStoryTopology}
-        hasEntities={hasEntities}
-        hasStoryboards={hasStoryboards}
-        hasGame={hasGame}
-        projects={projects}
-        currentProjectId={currentProjectId}
-        onSelectProject={setCurrentProjectId}
-        onCreateProject={handleCreateProject}
-      />
+        {/* 顶部管线步进与项目下拉（还原原有顶栏） */}
+        <PipelineStepper
+          currentStage={visibleStage}
+          onSelectStage={handleSelectStage}
+          canEnterVisual={canEnterVisual}
+          canEnterGame={canEnterGame}
+          hasPrd={hasStoryTopology}
+          hasEntities={hasEntities}
+          hasStoryboards={hasStoryboards}
+          hasGame={hasGame}
+          projects={projects}
+          currentProjectId={currentProjectId}
+          onSelectProject={setCurrentProjectId}
+          onCreateProject={handleCreateProject}
+        />
 
-      {/* 工序主工作区 */}
-      <main className="flex-1 overflow-hidden relative">
-        {visibleStage === 'planner' && (
-          <PlannerStage
-            projectId={currentProjectId}
-            projectData={projectData}
-            onRunTool={handleRunTool}
-            onRefreshProject={() => currentProjectId && refreshCurrentProject(currentProjectId)}
-            tasks={tasks}
-            isBusy={isBusy}
-          />
-        )}
-        {visibleStage === 'visual' && (
-          <VisualStage
-            projectId={currentProjectId}
-            projectData={projectData}
-            tasks={tasks}
-            onRunTool={handleRunTool}
-            onRefreshProject={() => currentProjectId && refreshCurrentProject(currentProjectId)}
-            isBusy={isBusy}
-          />
-        )}
-        {visibleStage === 'game' && (
-          <GameStage
-            projectId={currentProjectId}
-            projectData={projectData}
-            tasks={tasks}
-            onRunTool={handleRunTool}
-            onRefreshProject={() => currentProjectId && refreshCurrentProject(currentProjectId)}
-            isBusy={isBusy}
-          />
-        )}
-      </main>
+        {/* 主工作区：左侧大内容框（产出内容后展开） + 右侧常驻对话框（空态全屏居中） */}
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {hasContentArtifacts && (
+            <main className="flex-1 min-w-0 h-full overflow-hidden relative animate-studio-panel-enter">
+              {visibleStage === 'planner' && (
+                <PlannerStage
+                  projectId={currentProjectId}
+                  projectData={projectData}
+                  onRunTool={handleRunTool}
+                  onRefreshProject={() => currentProjectId && refreshCurrentProject(currentProjectId)}
+                  tasks={tasks}
+                  isBusy={isBusy}
+                />
+              )}
+              {visibleStage === 'visual' && (
+                <VisualStage
+                  projectId={currentProjectId}
+                  projectData={projectData}
+                  tasks={tasks}
+                  onRunTool={handleRunTool}
+                  onRefreshProject={() => currentProjectId && refreshCurrentProject(currentProjectId)}
+                  isBusy={isBusy}
+                  navigateRequest={navigateRequest}
+                />
+              )}
+              {visibleStage === 'game' && (
+                <GameStage
+                  projectId={currentProjectId}
+                  projectData={projectData}
+                  tasks={tasks}
+                  onRunTool={handleRunTool}
+                  onRefreshProject={() => currentProjectId && refreshCurrentProject(currentProjectId)}
+                  isBusy={isBusy}
+                />
+              )}
+            </main>
+          )}
 
-      {/* 全局任务抽屉 */}
-      <TaskDrawer
-        tasks={tasks}
-        onRefreshTasks={() => currentProjectId && refreshCurrentProject(currentProjectId)}
-        onCancelTask={handleCancelTask}
-      />
+          <GlobalDirectorChat
+            projectId={currentProjectId}
+            tasks={tasks}
+            activeTab={visibleStage}
+            layoutMode={hasContentArtifacts ? 'sidebar' : 'fullscreen'}
+            onRefreshProject={() => currentProjectId && refreshCurrentProject(currentProjectId)}
+            onNavigateArtifact={handleNavigateArtifact}
+            onConversationActivity={() => setHasChatActivity(true)}
+          />
+        </div>
+
+        {/* 全局任务气泡 */}
+        <TaskDrawer
+          tasks={tasks}
+          onRefreshTasks={() => currentProjectId && refreshCurrentProject(currentProjectId)}
+          onCancelTask={handleCancelTask}
+        />
       </div>
     </StudioFocusProvider>
   );

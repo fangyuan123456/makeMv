@@ -16,7 +16,7 @@ import {
   TextGameArtifactSchema,
   type TextGameArtifact,
 } from '../src/agents/text-game/schema.js';
-import { TextGameRuntimeEngine } from '../src/runtime/state-engine.js';
+import { TextGameRuntimeEngine } from '../src/utils/state-engine.js';
 
 test('1. 多态门禁与自由艺术终局：TextGameSchema 契约合规性', () => {
   const artifact: TextGameArtifact = {

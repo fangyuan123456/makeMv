@@ -23,9 +23,9 @@ export const shotMotionPromptStep = createStep({
   description: '基于段落剧情与时空站位，推演适配 H3 Ref2V 的段落多机位视频提示词',
   inputSchema: ShotMotionPromptInputSchema,
   outputSchema: ShotMotionPromptOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = (context as any) || {};
-    const input = (ctx.triggerData || ctx.inputData || ctx || {}) as ShotMotionPromptInput;
+    const input = (ctx.inputData || ctx || {}) as ShotMotionPromptInput;
     const store = ProjectStore.getInstance();
     const abortSignal = (input as any)?.abortSignal || (input as any)?._context?.abortSignal;
 
@@ -81,6 +81,7 @@ export const shotMotionPromptStep = createStep({
         shotId: currentShot.shotId,
         title: currentShot.title || `片段 ${currentShot.shotId}`,
         shotType: currentShot.shotType || currentShot.sliceSummary || '',
+        cinematicIntent: currentShot.cinematicIntent || '',
         location: currentShot.location || currentClip.location || '',
         sceneSubject: currentShot.sceneSubject || currentShot.description || '',
         cameraDirective: currentShot.cameraDirective,
@@ -108,6 +109,7 @@ export const shotMotionPromptStep = createStep({
     });
 
     const agent = new Agent({
+      id: 'shot-motion-prompt-director',
       name: 'shot-motion-prompt-director',
       instructions: '你是一名顶级电影导演兼摄影指导，擅长用「站位光影 + 时间戳多机位」编写高信噪比的 H3 Ref2V 视频提示词。',
       model: LLMProvider.getModel(),

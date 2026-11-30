@@ -4,23 +4,26 @@
  */
 
 import { Workflow } from '@mastra/core/workflows';
+import { z } from 'zod';
 import { AssetManifestInputSchema, assetManifestStep } from './steps/01-manifest/index.js';
 import { AssetManifestModifierInputSchema, assetManifestModifierStep } from './modifier/index.js';
 
 export function createAssetManifestWorkflow() {
   return new Workflow({
-    name: 'asset-manifest-workflow',
-    triggerSchema: AssetManifestInputSchema,
+    id: 'asset-manifest-workflow',
+    inputSchema: AssetManifestInputSchema,
+    outputSchema: z.any()
   })
-    .step(assetManifestStep)
+    .then(assetManifestStep)
     .commit();
 }
 
 export function createAssetManifestModifierWorkflow() {
   return new Workflow({
-    name: 'asset-manifest-modifier-workflow',
-    triggerSchema: AssetManifestModifierInputSchema,
+    id: 'asset-manifest-modifier-workflow',
+    inputSchema: AssetManifestModifierInputSchema,
+    outputSchema: z.any()
   })
-    .step(assetManifestModifierStep)
+    .then(assetManifestModifierStep)
     .commit();
 }

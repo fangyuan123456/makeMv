@@ -3,7 +3,7 @@
  * 纯物理图生视频算力原子工具 (Pure Tool SSOT)
  */
 
-import { createTool } from '../../mastra-compat/index.js';
+import { createTool } from '../../llm/compat/index.js';
 import { z } from 'zod';
 import { MediaProviderFactory } from '../../media/providers/MediaProviderFactory.js';
 import { MediaDownloader } from '../../media/MediaDownloader.js';
@@ -27,7 +27,7 @@ export const videoGenerateTool = createTool({
   id: VIDEO_GENERATE_TOOL_ID,
   description: '调用底座真实视频算力引擎（ComfyUI MiniMax-H3 工作流），生成高质量分镜视频并安全落盘至本地持久化工程目录。',
   inputSchema: VideoGenerateInputSchema,
-  execute: async ({ context }) => {
+  execute: async ({ context }: any) => {
     const {
       projectId,
       prompt,

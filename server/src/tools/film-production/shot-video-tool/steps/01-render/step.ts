@@ -13,13 +13,12 @@ import {
   readVideoVersions,
 } from '../../../../../project-store/shot-frame-versions.js';
 import { videoGenerateTool } from '../../../../media/video-generate.tool.js';
-import { isAbortError } from '../../../../../workflow-engine/run-context.js';
+import { isAbortError } from '../../../../../utils/run-context.js';
 import type { FilmAdapterArtifact } from '../../../../../project-store/contracts/film-production/film-spec.js';
 import {
   ShotVideoStepInputSchema,
   ShotVideoStepOutputSchema,
   type ShotVideoStepInput,
-  type ShotVideoStepOutput,
 } from './schema.js';
 import { formatVideoMotionPrompt } from './prompt.js';
 import { extractVideoLastFrame } from '../../../../../media/video-frame-extractor.js';
@@ -29,9 +28,9 @@ export const shotVideoStep = createStep({
   description: '以关键帧为底，驱动图生视频算力工具渲染带声画的镜头视频 (支持单镜头重制与全剧批量续跑)',
   inputSchema: ShotVideoStepInputSchema,
   outputSchema: ShotVideoStepOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = context as any;
-    const input = (ctx?.triggerData || ctx?.inputData || ctx || {}) as ShotVideoStepInput;
+    const input = (ctx?.inputData || ctx || {}) as ShotVideoStepInput;
     const {
       projectId,
       clipId,
@@ -39,7 +38,6 @@ export const shotVideoStep = createStep({
       force = false,
       customPrompt,
       referenceImageUrl,
-      mode,
       durationSec,
     } = input;
 

@@ -3,7 +3,6 @@
  * 静态媒体切片托管服务 (委托 MediaResolver 安全沙箱与统一 MIME 门面)
  */
 
-import fs from 'fs';
 import type { Request, Response, NextFunction } from 'express';
 import { MediaResolver } from '../media/MediaResolver.js';
 import { sendError } from './helpers.js';

@@ -6,7 +6,7 @@
  * 需要「排队 + 超时 + 模型配额」的场景仍走 LLMProvider 的 batchPool。
  */
 
-import { throwIfRunAborted } from '../workflow-engine/run-context.js';
+import { throwIfRunAborted } from '../utils/run-context.js';
 
 export async function asyncPool<T, R>(
   poolLimit: number,

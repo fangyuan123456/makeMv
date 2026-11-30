@@ -1,0 +1,209 @@
+/**
+ * agents/runtime/types.ts
+ * Agent 对话与任务消息契约。
+ */
+
+export interface PlanStepArtifactRef {
+  tab: StudioActiveTab;
+  label: string;
+  targetKind?: 'character' | 'location' | 'item' | 'shot' | 'clip' | 'screenplay' | 'prd' | 'game';
+  targetId?: string;
+  clipId?: string;
+  shotId?: string;
+}
+
+export interface PlanStepRecord {
+  stepIndex: number;
+  taskId: string;
+  tool: string;
+  title: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  progress?: { current?: number; total?: number; message?: string; percent?: number };
+  durationMs?: number;
+  error?: string;
+  phaseId?: string;
+  phaseTitle?: string;
+  gate?: 'auto' | 'approval';
+  summaryText?: string;
+  artifactRef?: PlanStepArtifactRef;
+}
+
+export interface ChatImageAttachment {
+  url: string;
+  name?: string;
+}
+
+export type RoutedAgentRole = 'planner' | 'lookdev' | 'storyboard' | 'game' | 'router' | 'generic';
+
+export type StudioActiveTab = 'planner' | 'visual' | 'game';
+
+export interface ConversationMessage<TIntent = any> {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  /** 单轨会话中该消息归属的专职/路由机器人角色 */
+  routedAgent?: RoutedAgentRole;
+  /** 分幕分镜二级精确打标：所属分幕 ID */
+  clipId?: string;
+  /** 开跑前言对白（方案锁定、授权开跑时的前置说明，与卡片上方对白绑定） */
+  leadInSpeech?: string;
+  /** 任务全部物理落盘后出具的阶段复盘对白（与卡片下方对白绑定） */
+  postSummarySpeech?: string;
+  attachments?: ChatImageAttachment[];
+  createdAt: string;
+  status?: 'streaming' | 'done' | 'error';
+  errorMessage?: string;
+  proposal?: TIntent;
+  proposalResolved?: boolean;
+  // ─── 任务绑定与真实生命周期契约 ───
+  taskId?: string;
+  taskTool?: string;
+  taskTitle?: string;
+  taskStatus?: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  taskProgress?: { current?: number; total?: number; message?: string; percent?: number };
+  taskDurationMs?: number;
+  taskOutputSummary?: string;
+  taskError?: string;
+  /** 多步 Plan 编排的子任务清单（1 条父消息统筹 N 个原子子 Task） */
+  planSteps?: PlanStepRecord[];
+  metadata?: Record<string, any>;
+}
+
+export interface ParsedIntentResult<TIntent = any> {
+  cleanText: string;
+  intent: TIntent | null;
+  controlAction?: 'pause_plan' | 'resume_plan';
+  messageId?: string;
+  routedAgent?: RoutedAgentRole;
+  clipId?: string;
+  handoffTo?: {
+    targetAgent: RoutedAgentRole;
+    clipId?: string;
+    reason: string;
+    rewrittenQuery?: string;
+  };
+  task?: import('../task-engine/types.js').TaskRecord;
+  dispatchError?: string;
+}
+
+export interface AgentFocusTarget {
+  /** 目标类别标识，如 'shot' | 'character' | 'location' | 'item' | 'prd_node' */
+  kind: string;
+  /** 目标唯一标识，如 'c1-01' | 'char_ailin' | 'I_c1' */
+  id: string;
+  /** 面向人类可读的目标名称，如 '镜头 01' | '艾琳' */
+  label: string;
+  /** 可选子步骤/子视图，如 '首帧处理' | '末帧处理' | '视频处理' */
+  subview?: string;
+}
+
+export interface AgentFocusContext {
+  /** 当前停留的界面/画布位置，如 '分镜画布' | '镜头处理页' | '定妆工坊' | 'PRD 故事拓扑图' */
+  location: string;
+  /** 可选：当前选中的具体目标对象 */
+  target?: AgentFocusTarget;
+  /** 可选：附带给后端反查详情用的结构化键值 */
+  meta?: Record<string, string | number | boolean | undefined>;
+}
+
+export interface AgentStreamOptions<TIntent = any> {
+  message: string;
+  attachments?: ChatImageAttachment[];
+  focus?: AgentFocusContext;
+  activeTab?: StudioActiveTab;
+  routedAgent?: RoutedAgentRole;
+  clipId?: string;
+  skipUserMessagePersist?: boolean;
+  isSystemTrigger?: boolean;
+  targetMessageId?: string;
+  abortSignal?: AbortSignal;
+  onTextChunk?: (chunk: string) => void;
+  onDone?: (result: ParsedIntentResult<TIntent>) => void | Promise<void>;
+  onError?: (err: Error) => void;
+}
+
+import type { z } from 'zod';
+
+export interface ToolStateValidationContext {
+  projectId: string;
+  clipId?: string;
+  allowPendingUpstream: boolean;
+}
+
+export type ToolStateValidationResult =
+  | {
+      ok: true;
+      data: any;
+      alreadyProcessed?: boolean;
+      alreadyProcessedReply?: string;
+    }
+  | {
+      ok: false;
+      message: string;
+    };
+
+export interface SubmittableToolSpec {
+  /** 工具法定唯一标识，例如 planner.screenplay_writer */
+  toolName: string;
+  /** 卡片业务标题，例如“推演互动全景剧本” */
+  title: string;
+  /** 简明标准工序阶段名，例如“首帧关键帧渲染”，缺失时回退使用 title */
+  stageName?: string;
+  /** 工具制片职责说明 */
+  description: string;
+  /** 严格强类型的入参 Schema (Zod) */
+  schema: z.ZodType<any>;
+  /** 实体作用域类型（如 global, character, shot），用于流水线 SOP 顺位推导与实体绑定 */
+  targetKind?: 'shot' | 'character' | 'location' | 'item' | 'global';
+  /** 批量 Plan 中若本步骤会重排后续镜头/上游产物，后续同批次步骤可跳过已有前提校验 */
+  unlocksDownstreamOnBatch?: boolean;
+  /** 批量 Plan 中若本步骤产出新实体定妆图，后续同 targetId 的超分步骤可跳过已有前提校验 */
+  producesTargetEntity?: boolean;
+  /** 领域级参数实体存在性与状态校验钩子（SSOT） */
+  validateState?: (params: any, ctx: ToolStateValidationContext) => ToolStateValidationResult;
+}
+
+export type PlanEndPhase = 'planner' | 'lookdev' | 'storyboard' | 'game';
+
+export interface PlanPhaseToolSpec {
+  tool: string;
+  label: string;
+  dynamic?: boolean;
+}
+
+export interface PlanPhasePreview {
+  phaseId: string;
+  phaseTitle: string;
+  tools: PlanPhaseToolSpec[];
+}
+
+export interface PlanScope {
+  /** 本次联合计划的目标终点阶段（未指定时仅执行当前单阶段） */
+  endPhase?: PlanEndPhase;
+  /** 可选目标终点工序工具名（支持停在某大阶段内的具体小步，如 film.shooting_script / game.prd） */
+  endTool?: string;
+  /** 若创作者指定仅推进特定分幕（如 ['clip_1']），则分镜阶段仅展开这些分幕 */
+  targetClipIds?: string[];
+  /** 是否仅针对上游变更后标脏（stale）的下游资产做增量重排 */
+  onlyStale?: boolean;
+}
+
+export interface SessionActionIntent {
+  /**
+   * 意图动作类型：
+   * - propose: 出具新方案，等待创作者审核
+   * - approve: 识别到创作者在自然语言中发出了明确授权（“同意/准了/开跑”），确认授权执行当前工序
+   * - modify: 吸收创作者修改反馈，重塑参数提案
+   */
+  action: 'propose' | 'approve' | 'modify' | 'pause_plan' | 'resume_plan' | 'chat_only';
+  tool?: string;
+  stage?: string;
+  title: string;
+  params: Record<string, any>;
+  operations?: Array<{ tool: string; title: string; params: Record<string, any> }>;
+  planScope?: PlanScope;
+  planPhases?: PlanPhasePreview[];
+  description?: string;
+  reasoning?: string;
+  reply?: string;
+}

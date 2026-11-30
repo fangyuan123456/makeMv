@@ -5,7 +5,7 @@
 
 import { Router } from 'express';
 import { taskStore, type TaskEventPayload } from '../../task-engine/index.js';
-import { summaryEvents } from '../../agents/runtime/summary-events.js';
+import { summaryEvents } from '../../director/summary-runner.js';
 
 export const eventsRouter = Router();
 

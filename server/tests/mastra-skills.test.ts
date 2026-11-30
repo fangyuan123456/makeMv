@@ -5,7 +5,7 @@ import {
   createSkillTools,
   loadBuiltinMastraSkills,
 } from '../src/skills/index.js';
-import { StoryboardAgent } from '../src/agents/storyboard/agent.js';
+import { DirectorAgent } from '../src/director/director.js';
 
 async function runMastraSkillsTest() {
   console.log('🧪 开始测试 Mastra 原生技能架构规范...');
@@ -90,9 +90,8 @@ async function runMastraSkillsTest() {
   assert.ok(sliceContent.length > 0, '切片内容不为空');
   console.log('  ✅ skill_read 原生工具切片读取成功');
 
-  // 5. 测试 StoryboardAgent 原生集成
-  // 创建虚拟项目测试 StoryboardAgent 的 buildDefaultTools
-  const agent = new StoryboardAgent({
+  // 5. 测试 DirectorAgent 原生集成
+  const agent = new DirectorAgent({
     projectId: 'test_p_skills',
     clipId: 'c1',
   });
@@ -102,7 +101,7 @@ async function runMastraSkillsTest() {
   assert.ok(tools.skill, '包含 Mastra 原生 skill 工具');
   assert.ok(tools.skill_search, '包含 Mastra 原生 skill_search 工具');
   assert.ok(tools.skill_read, '包含 Mastra 原生 skill_read 工具');
-  console.log('  ✅ StoryboardAgent 成功原生挂载 Mastra 官方技能工具集 (Tool-First)');
+  console.log('  ✅ DirectorAgent 成功原生挂载 Mastra 官方技能工具集 (Tool-First)');
 
   console.log('\n🎉 Mastra 原生技能架构全套测试 100% 验证通过！');
 }

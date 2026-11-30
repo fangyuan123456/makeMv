@@ -2,15 +2,20 @@
  * server/src/api/routes/chat.route.ts
  * 导演 Agent 对话路由。
  *
- * 保持现有 HTTP/SSE 契约，委托 agents/runtime 执行对话与任务派发。
+ * 保持现有 HTTP/SSE 契约，委托 director 执行对话与任务派发。
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
-import { AgentFactory } from '../../agents/registry.js';
-import { dispatchApprovedIntent, recoverPendingSummaries } from '../../agents/runtime/task-events.js';
-import type { ChatImageAttachment } from '../../agents/runtime/types.js';
+import { DirectorAgent } from '../../director/director.js';
+import { AgentSessionStore } from '../../director/session-store.js';
+import { dispatchApprovedIntent } from '../../director/plan-orchestrator.js';
+import { recoverPendingSummaries } from '../../director/summary-runner.js';
+import type {
+  ChatImageAttachment,
+  StudioActiveTab,
+} from '../../director/types.js';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { MediaResolver } from '../../media/MediaResolver.js';
 import { sendSuccess, sendError } from '../helpers.js';
@@ -90,9 +95,8 @@ chatRouter.get('/sessions/:sessionId', (req, res) => {
   }
 
   try {
-    const session = AgentFactory.create(sessionId, { projectId, sessionId });
-    recoverPendingSummaries(session);
-    const messages = session.getMessages();
+    recoverPendingSummaries(projectId, sessionId);
+    const messages = new AgentSessionStore(projectId, sessionId).getMessages();
     sendSuccess(res, messages, '获取会话历史成功');
   } catch (err: any) {
     sendError(res, 500, err?.message || '获取会话历史失败');
@@ -105,7 +109,13 @@ chatRouter.post('/sessions/:sessionId/proposals/:proposalId/approve', async (req
     return sendError(res, 400, '缺少有效参数: projectId');
   }
   try {
-    const session = AgentFactory.create(req.params.sessionId, { projectId, sessionId: req.params.sessionId });
+    const store = new AgentSessionStore(projectId, req.params.sessionId);
+    const targetMsg = store.getMessages().find((m) => m.id === req.params.proposalId);
+    const session = new DirectorAgent({
+      projectId,
+      sessionId: req.params.sessionId,
+      clipId: targetMsg?.clipId,
+    });
     const result = session.approveProposal(req.params.proposalId);
     await dispatchApprovedIntent(session, result);
     sendSuccess(res, result, '提案已批准');
@@ -115,7 +125,7 @@ chatRouter.post('/sessions/:sessionId/proposals/:proposalId/approve', async (req
 });
 
 async function streamSessionHandler(req: any, res: any, targetSessionId: string) {
-  const { projectId, message, focus, attachments } = req.body || {};
+  const { projectId, message, focus, attachments, activeTab } = req.body || {};
 
   if (!projectId || typeof projectId !== 'string') {
     return sendError(res, 400, '缺少有效参数: projectId (字符串)');
@@ -136,6 +146,8 @@ async function streamSessionHandler(req: any, res: any, targetSessionId: string)
     return sendError(res, 400, '缺少有效消息文本或图片附件');
   }
   const effectiveMessage = cleanMessage || '请查看我发送的图片，结合当前制片阶段给出你的专业观察与建议。';
+  const parsedTab: StudioActiveTab | undefined =
+    activeTab === 'planner' || activeTab === 'visual' || activeTab === 'game' ? activeTab : undefined;
 
   // 设置 SSE 响应头
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -151,49 +163,47 @@ async function streamSessionHandler(req: any, res: any, targetSessionId: string)
     }
   });
 
-  try {
-    const session = AgentFactory.create(targetSessionId, { projectId, sessionId: targetSessionId });
+  const emitSseEvent = (payload: Record<string, any>) => {
+    if (abortController.signal.aborted || res.writableEnded) return;
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    res.flush?.();
+  };
 
-    await session.stream({
+  try {
+    const validFocus = focus && typeof focus === 'object' && typeof focus.location === 'string' ? focus : undefined;
+    const finalResult = await DirectorAgent.dispatchStream({
+      projectId,
+      sessionId: targetSessionId,
       message: effectiveMessage,
       attachments: validAttachments.length > 0 ? validAttachments : undefined,
-      focus: focus && typeof focus === 'object' && typeof focus.location === 'string' ? focus : undefined,
+      activeTab: parsedTab,
+      focus: validFocus,
       abortSignal: abortController.signal,
-      onTextChunk: (chunk) => {
-        if (abortController.signal.aborted || res.writableEnded) return;
-        res.write(`data: ${JSON.stringify({ type: 'text', chunk })}\n\n`);
-        res.flush?.();
+      onRoute: (routeEvent) => {
+        emitSseEvent({
+          type: 'route',
+          routedAgent: routeEvent.routedAgent,
+          ...(routeEvent.clipId ? { clipId: routeEvent.clipId } : {}),
+          reason: routeEvent.reason,
+          source: routeEvent.source,
+        });
       },
-      onDone: async (result) => {
-        if (abortController.signal.aborted || res.writableEnded) return;
-        await dispatchApprovedIntent(session, result);
-        if (abortController.signal.aborted || res.writableEnded) return;
-        completed = true;
-        res.write(
-          `data: ${JSON.stringify({
-            type: 'done',
-            cleanText: result.cleanText,
-            intent: result.intent,
-            messageId: result.messageId,
-            task: result.task,
-            dispatchError: result.dispatchError,
-          })}\n\n`
-        );
-        res.flush?.();
-        res.end();
-      },
-      onError: (err) => {
-        if (abortController.signal.aborted || res.writableEnded) return;
-        completed = true;
-        res.write(
-          `data: ${JSON.stringify({
-            type: 'error',
-            error: err?.message || '会话流式推演异常',
-          })}\n\n`
-        );
-        res.end();
-      },
+      onTextChunk: (chunk) => emitSseEvent({ type: 'text', chunk }),
     });
+
+    if (abortController.signal.aborted || res.writableEnded) return;
+    completed = true;
+    emitSseEvent({
+      type: 'done',
+      cleanText: finalResult.cleanText,
+      intent: finalResult.intent,
+      messageId: finalResult.messageId,
+      routedAgent: finalResult.routedAgent,
+      ...(finalResult.clipId ? { clipId: finalResult.clipId } : {}),
+      task: finalResult.task,
+      dispatchError: finalResult.dispatchError,
+    });
+    res.end();
   } catch (err: any) {
     if (abortController.signal.aborted || err?.name === 'AbortError') return;
     console.error(`[AgentRoute Error: ${targetSessionId}]:`, err);

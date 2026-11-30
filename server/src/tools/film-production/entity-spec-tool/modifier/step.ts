@@ -16,7 +16,6 @@ import {
   EntitySpecModifierInputSchema,
   EntitySpecModifierOutputSchema,
   type EntitySpecModifierInput,
-  type EntitySpecModifierOutput,
 } from './schema.js';
 import { buildEntitySpecModifyPrompt } from './prompt.js';
 
@@ -25,9 +24,9 @@ export const entitySpecModifierStep = createStep({
   description: '单实体视觉规格定向微调（支持自定义提示词直接覆盖与 LLM 增量融合）',
   inputSchema: EntitySpecModifierInputSchema,
   outputSchema: EntitySpecModifierOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = (context as any) || {};
-    const input = (ctx.triggerData || ctx.inputData || ctx || {}) as EntitySpecModifierInput;
+    const input = (ctx.inputData || ctx || {}) as EntitySpecModifierInput;
     const store = ProjectStore.getInstance();
     const abortSignal = (input as any)?.abortSignal || (input as any)?._context?.abortSignal;
 
@@ -111,6 +110,7 @@ export const entitySpecModifierStep = createStep({
 
     // 增量大模型微调
     const agent = new Agent({
+      id: 'entity-spec-modifier-designer',
       name: 'entity-spec-modifier-designer',
       instructions: '你是资深电影概念造型与置景设计师。聚焦单个实体，在保留原有设定的核心基础上进行增量微调。',
       model: LLMProvider.getModel(),

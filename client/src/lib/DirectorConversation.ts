@@ -10,6 +10,27 @@
 
 import { API_BASE } from './api.js';
 
+export interface PlanStepArtifactRef {
+  tab: StudioActiveTab;
+  label: string;
+  targetKind?: 'character' | 'location' | 'item' | 'shot' | 'clip' | 'screenplay' | 'prd' | 'game';
+  targetId?: string;
+  clipId?: string;
+  shotId?: string;
+}
+
+export interface PlanPhaseToolSpec {
+  tool: string;
+  label: string;
+  dynamic?: boolean;
+}
+
+export interface PlanPhasePreview {
+  phaseId: 'phase_planner' | 'phase_lookdev' | 'phase_storyboard' | 'phase_game';
+  phaseTitle: string;
+  tools: PlanPhaseToolSpec[];
+}
+
 export interface PlanStepRecord {
   stepIndex: number;
   taskId: string;
@@ -19,6 +40,11 @@ export interface PlanStepRecord {
   progress?: { current?: number; total?: number; message?: string; percent?: number };
   durationMs?: number;
   error?: string;
+  phaseId?: string;
+  phaseTitle?: string;
+  gate?: 'auto' | 'approval';
+  summaryText?: string;
+  artifactRef?: PlanStepArtifactRef;
 }
 
 export interface ChatImageAttachment {
@@ -26,10 +52,23 @@ export interface ChatImageAttachment {
   name?: string;
 }
 
+export type RoutedAgentRole = 'planner' | 'lookdev' | 'storyboard' | 'game' | 'router' | 'generic';
+
+export type StudioActiveTab = 'planner' | 'visual' | 'game';
+
+export interface RouteEventInfo {
+  routedAgent: RoutedAgentRole;
+  clipId?: string;
+  reason?: string;
+  source?: string;
+}
+
 export interface ConversationMessage<TIntent = any> {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  routedAgent?: RoutedAgentRole;
+  clipId?: string;
   /** 开跑前言对白（方案锁定、授权开跑时的前置说明，与卡片上方对白绑定） */
   leadInSpeech?: string;
   /** 任务全部物理落盘后出具的阶段复盘对白（与卡片下方对白绑定） */
@@ -70,8 +109,11 @@ export interface StreamConversationOptions {
   message: string;
   attachments?: ChatImageAttachment[];
   focus?: AgentFocusContext;
+  activeTab?: StudioActiveTab;
+  abortSignal?: AbortSignal;
+  onRoute?: (info: RouteEventInfo) => void;
   onTextChunk?: (chunk: string) => void;
-  onDone?: () => void | Promise<void>;
+  onDone?: (doneInfo?: Partial<RouteEventInfo>) => void | Promise<void>;
   onError?: (err: Error) => void;
 }
 
@@ -101,6 +143,8 @@ export class DirectorConversationClient<TIntent = any> {
         id: h.id || `msg_${Math.random().toString(36).slice(2, 6)}`,
         role: h.role === 'user' ? 'user' : h.role === 'system' ? 'system' : 'assistant',
         content: h.content || '',
+        routedAgent: h.routedAgent,
+        clipId: h.clipId,
         leadInSpeech: h.leadInSpeech,
         postSummarySpeech: h.postSummarySpeech,
         attachments: Array.isArray(h.attachments) ? h.attachments : undefined,
@@ -168,18 +212,20 @@ export class DirectorConversationClient<TIntent = any> {
       options.onError?.(new Error('未选择有效项目'));
       return;
     }
-    const { message, attachments, focus, onTextChunk, onDone, onError } = options;
+    const { message, attachments, focus, activeTab, onRoute, onTextChunk, onDone, onError } = options;
     const url = `${API_BASE}/chat/sessions/${encodeURIComponent(this.sessionId)}/stream`;
 
     try {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: options.abortSignal,
         body: JSON.stringify({
           projectId: this.projectId,
           message,
           ...(attachments?.length ? { attachments } : {}),
           ...(focus ? { focus } : {}),
+          ...(activeTab ? { activeTab } : {}),
         }),
       });
 
@@ -213,11 +259,21 @@ export class DirectorConversationClient<TIntent = any> {
           } catch {
             continue;
           }
-          if (event.type === 'text' && typeof event.chunk === 'string') {
+          if (event.type === 'route' && event.routedAgent) {
+            onRoute?.({
+              routedAgent: event.routedAgent,
+              clipId: event.clipId,
+              reason: event.reason,
+              source: event.source,
+            });
+          } else if (event.type === 'text' && typeof event.chunk === 'string') {
             onTextChunk?.(event.chunk);
           } else if (event.type === 'done') {
             receivedDone = true;
-            await onDone?.();
+            await onDone?.({
+              routedAgent: event.routedAgent,
+              clipId: event.clipId,
+            });
           } else if (event.type === 'error') {
             throw new Error(event.error || '会话推演出错');
           }
@@ -225,6 +281,10 @@ export class DirectorConversationClient<TIntent = any> {
       }
       if (!receivedDone) throw new Error('会话流已中断，未收到完成事件');
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        await onDone?.();
+        return;
+      }
       onError?.(err instanceof Error ? err : new Error(String(err)));
     }
   }
@@ -296,5 +356,14 @@ export type GameAssemblyActionIntent = BaseActionIntent;
 export class GameAssemblyConversationClient extends DirectorConversationClient<GameAssemblyActionIntent> {
   constructor(projectId?: string, sessionId: string = 'game') {
     super({ projectId: projectId || '', sessionId });
+  }
+}
+
+/**
+ * 统一单轨总控导演客户端 (RouterAgent 单轨入口，固定 sessionId='director')
+ */
+export class UnifiedDirectorConversationClient extends DirectorConversationClient<BaseActionIntent> {
+  constructor(projectId?: string) {
+    super({ projectId: projectId || '', sessionId: 'director' });
   }
 }

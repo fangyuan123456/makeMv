@@ -22,7 +22,7 @@ import {
   upgradeFrameVersion,
   newFrameVersionId,
 } from '../../project-store/shot-frame-versions.js';
-import { getRunContext, isAbortError, throwIfRunAborted } from '../../workflow-engine/run-context.js';
+import { getRunContext, isAbortError, throwIfRunAborted } from '../../utils/run-context.js';
 
 export const ImageUpscaleInputSchema = z.object({
   projectId: z.string().describe('项目唯一标识'),
@@ -71,9 +71,9 @@ const imageUpscaleStep = createStep({
   description: '调用 SeedVR2 工作流对定妆图或分镜关键帧执行高清超分并落盘',
   inputSchema: ImageUpscaleStepInputSchema,
   outputSchema: ImageUpscaleOutputSchema,
-  execute: async ({ context }) => {
+  execute: async ({ context }: any) => {
     const ctx = context as any;
-    const input = (ctx?.triggerData || ctx?.inputData || ctx || {}) as ImageUpscaleInput & { _context?: any };
+    const input = (ctx?.inputData || ctx || {}) as ImageUpscaleInput & { _context?: any };
     const {
       projectId,
       targetKind,
@@ -289,10 +289,11 @@ const imageUpscaleStep = createStep({
 
 export function createImageUpscaleWorkflow() {
   return new Workflow({
-    name: 'image-upscale-workflow',
-    triggerSchema: ImageUpscaleStepInputSchema,
+    id: 'image-upscale-workflow',
+    inputSchema: ImageUpscaleStepInputSchema,
+    outputSchema: z.any()
   })
-    .step(imageUpscaleStep)
+    .then(imageUpscaleStep)
     .commit();
 }
 

@@ -4,12 +4,7 @@
  */
 
 import { z } from 'zod';
-import {
-  PremiseOutputBaseSchema,
-  ScreenplayCharacterSchema,
-  type PremiseOutput,
-  type ScreenplayCharacter,
-} from '../01-premise/schema.js';
+import { PremiseOutputBaseSchema } from '../01-premise/schema.js';
 
 export const StructuredActScriptSchema = z.object({
   actNumber: z.number().int().describe('幕次序号（与大纲 actOutlines 一一对应）'),

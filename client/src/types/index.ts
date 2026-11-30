@@ -377,6 +377,7 @@ export interface TaskRecord<TInput = any, TOutput = any> {
   taskId: string;
   projectId: string;
   toolName: string;
+  parentTaskId?: string;
   replacesTaskId?: string;
   status: TaskStatus;
   progress?: { current: number; total: number; message?: string; percent?: number };

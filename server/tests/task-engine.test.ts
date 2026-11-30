@@ -14,7 +14,7 @@ import {
 } from '../src/task-engine/index.js';
 import { BaseTaskTool } from '../src/tools/base/task-tool.js';
 import { getProjectDir } from '../src/project-store/artifact-fs.js';
-import { AgentSessionStore } from '../src/agents/runtime/session-store.js';
+import { AgentSessionStore } from '../src/director/session-store.js';
 
 // 用于测试的轻量模拟工具
 class MockTool extends BaseTaskTool<{ value: number }, { result: number }> {
@@ -26,10 +26,11 @@ class MockTool extends BaseTaskTool<{ value: number }, { result: number }> {
       createRun: () => ({
         start: async (args: any) => {
           return {
-            results: {
+            status: 'success',
+            steps: {
               step_calc: {
                 status: 'success',
-                output: { result: (args.triggerData?.value || 0) * 10 },
+                output: { result: (args.inputData?.value || 0) * 10 },
               },
             },
           };

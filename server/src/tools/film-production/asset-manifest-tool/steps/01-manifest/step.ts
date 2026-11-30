@@ -13,7 +13,6 @@ import {
   AssetManifestInputSchema,
   AssetManifestOutputSchema,
   type AssetManifestInput,
-  type AssetManifestOutput,
 } from './schema.js';
 import { buildAssetManifestPrompt } from './prompt.js';
 
@@ -22,9 +21,9 @@ export const assetManifestStep = createStep({
   description: '轻量秒级从剧本中提取全剧出场角色、场景与核心道具骨架清单',
   inputSchema: AssetManifestInputSchema,
   outputSchema: AssetManifestOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = (context as any) || {};
-    const input = (ctx.triggerData || ctx.inputData || ctx || {}) as AssetManifestInput;
+    const input = (ctx.inputData || ctx || {}) as AssetManifestInput;
     const store = ProjectStore.getInstance();
     const abortSignal = (input as any)?.abortSignal || (input as any)?._context?.abortSignal;
 
@@ -35,6 +34,7 @@ export const assetManifestStep = createStep({
     const title = project?.meta?.title || '影视互动剧';
 
     const agent = new Agent({
+      id: 'asset-manifest-extractor',
       name: 'asset-manifest-extractor',
       instructions: '你是资深电影制片统筹与选角总监。负责从剧本中按母场景聚类和触碰公理快速锁定全剧高信噪比核心资产清单。',
       model: LLMProvider.getModel(),

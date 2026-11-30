@@ -18,6 +18,7 @@ export function buildShotMotionPromptPrompt(params: {
     shotId: string;
     title: string;
     shotType?: string;
+    cinematicIntent?: string;
     location?: string;
     sceneSubject: string;
     cameraDirective?: any;
@@ -68,7 +69,7 @@ ${narrativeText ? `【兜底剧情参考】：\n${narrativeText}\n` : ''}
 - 所在场景：${shot.location || '沿用分幕主场景'}
 - 段落时长：${totalSec} 秒
 - 叙事核心事件：${shot.sceneSubject || '自然表演'}
-- 空间连续性：${shot.continuityMode === 'detached' ? '独立新起幅（切入新视角/新站位）' : '承接同场景上一段末帧参考，延续站位与光色'}
+${shot.cinematicIntent ? `- 台本机位意图：${shot.cinematicIntent}\n` : ''}- 空间连续性：${shot.continuityMode === 'detached' ? '独立新起幅（切入新视角/新站位）' : '承接同场景上一段末帧参考，延续站位与光色'}
 - 既定运镜基调：${formatDirective(shot.motionDirective, '按剧情节奏自然调度')}
 - 既定运动幅度：${formatDirective(shot.dynamicDirective, '电影级平缓 5/10')}
 - 既定焦点跟踪：${formatDirective(shot.focusDirective, '锁定主体')}

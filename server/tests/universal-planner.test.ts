@@ -39,7 +39,7 @@ import {
 import { LLMProvider, MockLanguageModel } from '../src/llm/index.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
 import { parseUniversalPrdFromMarkdown } from '../src/workflows/steps/build-text-game.step.js';
-import { TextGameRuntimeEngine } from '../src/runtime/state-engine.js';
+import { TextGameRuntimeEngine } from '../src/utils/state-engine.js';
 import { StoryGraphSvgRenderer } from '../src/media/index.js';
 import type { TextGameArtifact } from '../src/agents/text-game/schema.js';
 import {

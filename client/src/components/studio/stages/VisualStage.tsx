@@ -10,13 +10,13 @@
  * 5. 【高清放大灯箱】MediaLightboxModal 全局常驻支持全屏原图与视听原片播放。
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import type { ProjectData, TaskRecord } from '../../../types/index.js';
+import type { PlanStepArtifactRef } from '../../../lib/DirectorConversation.js';
 import { VisualPipelineTopology, type TopoNode } from './visual/VisualPipelineTopology.js';
 import { VisualInspectorPanel } from './visual/VisualInspectorPanel.js';
 import { LookdevCanvas } from './visual/LookdevCanvas.js';
 import { StoryboardCanvas } from '../canvas/StoryboardCanvas.js';
-import { DirectorFloatingBubble } from '../chat/DirectorFloatingBubble.js';
 import { MediaLightboxModal, type MediaLightboxItem } from './visual/MediaLightboxModal.js';
 import { type SubCanvasOption } from '../canvas/SubCanvasSwitcher.js';
 
@@ -27,6 +27,7 @@ interface VisualStageProps {
   onRunTool: (toolName: string, input: Record<string, any>) => Promise<any>;
   onRefreshProject?: () => void;
   isBusy: boolean;
+  navigateRequest?: { seq: number; ref: PlanStepArtifactRef } | null;
 }
 
 export const VisualStage: React.FC<VisualStageProps> = ({
@@ -36,6 +37,7 @@ export const VisualStage: React.FC<VisualStageProps> = ({
   onRunTool,
   onRefreshProject,
   isBusy,
+  navigateRequest,
 }) => {
   // 当前子制作画布状态：null (主拓扑) | { mode: 'lookdev' } | { mode: 'clip'; clipId: string; clipTitle: string }
   const [subCanvas, setSubCanvas] = useState<
@@ -43,6 +45,30 @@ export const VisualStage: React.FC<VisualStageProps> = ({
     | { mode: 'clip'; clipId: string; clipTitle: string }
     | null
   >(null);
+
+  useEffect(() => {
+    if (!navigateRequest || navigateRequest.ref.tab !== 'visual') return;
+    const ref = navigateRequest.ref;
+    if (ref.clipId) {
+      const clips = projectData?.artifacts?.screenplay_json?.clips || [];
+      const matched = clips.find((c: any) => c.id === ref.clipId);
+      setSubCanvas({
+        mode: 'clip',
+        clipId: ref.clipId,
+        clipTitle: matched?.title || ref.clipId,
+      });
+    } else if (
+      ref.targetKind === 'character' ||
+      ref.targetKind === 'location' ||
+      ref.targetKind === 'item' ||
+      ref.label.includes('清单') ||
+      ref.label.includes('规格') ||
+      ref.label.includes('定妆') ||
+      ref.label.includes('超分')
+    ) {
+      setSubCanvas({ mode: 'lookdev' });
+    }
+  }, [navigateRequest, projectData]);
 
   // 右侧轻量检视器当前选中的节点
   const [inspectingNode, setInspectingNode] = useState<TopoNode | null>(null);
@@ -243,14 +269,6 @@ export const VisualStage: React.FC<VisualStageProps> = ({
             subCanvasOptions={subCanvasOptions}
             onSwitchSubCanvas={handleSwitchSubCanvas}
             isBusy={isBusy}
-          />
-          <DirectorFloatingBubble
-            mode="storyboard"
-            clipId={subCanvas.clipId}
-            clipTitle={subCanvas.clipTitle}
-            projectId={projectId}
-            tasks={tasks}
-            onRefreshProject={onRefreshProject}
           />
         </>
       )}

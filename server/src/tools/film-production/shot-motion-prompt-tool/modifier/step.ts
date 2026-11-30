@@ -23,9 +23,9 @@ export const shotMotionPromptModifierStep = createStep({
   description: '单镜视频时序动作与全员微动态定向微调 (Motion Modifier)',
   inputSchema: ShotMotionPromptModifierInputSchema,
   outputSchema: ShotMotionPromptOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = (context as any) || {};
-    const input = (ctx.triggerData || ctx.inputData || ctx || {}) as ShotMotionPromptModifierInput;
+    const input = (ctx.inputData || ctx || {}) as ShotMotionPromptModifierInput;
     const store = ProjectStore.getInstance();
     const abortSignal = (input as any)?.abortSignal || (input as any)?._context?.abortSignal;
 
@@ -61,6 +61,7 @@ export const shotMotionPromptModifierStep = createStep({
     });
 
     const agent = new Agent({
+      id: 'shot-motion-prompt-modifier',
       name: 'shot-motion-prompt-modifier',
       instructions: '你是一名顶级电影视效指导，擅长对既有动态时序执行定向微调，保持首帧起幅一致性并丰富全员微动态。',
       model: LLMProvider.getModel(),

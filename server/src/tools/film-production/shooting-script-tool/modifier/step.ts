@@ -22,9 +22,9 @@ export const shootingScriptModifierStep = createStep({
   description: '对已有分幕视听演绎剧本执行定向微调（支持时空环境锁定向更新与物理动作流增删改）',
   inputSchema: ShootingScriptModifierInputSchema,
   outputSchema: ShootingScriptModifierOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = (context as any) || {};
-    const input = (ctx.triggerData || ctx.inputData || ctx || {}) as ShootingScriptModifierInput;
+    const input = (ctx.inputData || ctx || {}) as ShootingScriptModifierInput;
     const store = ProjectStore.getInstance();
     const abortSignal = (input as any)?.abortSignal || (input as any)?._context?.abortSignal;
 
@@ -105,6 +105,7 @@ export const shootingScriptModifierStep = createStep({
 
     // 2. 自然语言定向微调通道
     const agent = new Agent({
+      id: 'shooting-script-modifier-director',
       name: 'shooting-script-modifier-director',
       instructions:
         '你是专业电影摄影指导兼执行导演。负责根据创作者指令对已有演绎剧本进行精准定向手术微调，未受影响的环境与动作必须100%锁死保留，严禁擅自推倒重来。',

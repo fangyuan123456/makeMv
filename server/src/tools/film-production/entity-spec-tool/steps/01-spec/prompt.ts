@@ -34,7 +34,6 @@ export function buildEntitySpecPrompt(params: {
     artStyle,
     existingSpec,
     knownCharacters,
-    knownLocations,
     knownItems,
   } = params;
 

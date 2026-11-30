@@ -18,8 +18,8 @@ import type { IVideoProvider, VideoGenerationOptions } from './VideoProvider.js'
 import { config } from '../../utils/config.js';
 import { ensureApiPromptFormat } from '../comfyui/comfyui-converter.js';
 import { MediaResolver } from '../MediaResolver.js';
-import { ConcurrencyPool } from '../../workflow-engine/concurrency.js';
-import { combineAbortSignals, getRunContext } from '../../workflow-engine/run-context.js';
+import { ConcurrencyPool } from '../../utils/concurrency.js';
+import { combineAbortSignals, getRunContext } from '../../utils/run-context.js';
 import { atomicWriteJsonSync, safeReadJsonSync } from '../../utils/atomicFile.js';
 
 const __filename = fileURLToPath(import.meta.url);

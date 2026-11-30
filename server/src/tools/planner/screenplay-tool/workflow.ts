@@ -4,6 +4,7 @@
  */
 
 import { Workflow } from '@mastra/core/workflows';
+import { z } from 'zod';
 import { PremiseStepInputSchema, premiseStep } from './steps/01-premise/index.js';
 import { screenplayStep } from './steps/02-screenplay/index.js';
 import { ScreenplayModifierInputSchema, screenplayModifierStep } from './modifier/index.js';
@@ -13,10 +14,11 @@ import { ScreenplayModifierInputSchema, screenplayModifierStep } from './modifie
  */
 export function createScreenplayWorkflow() {
   return new Workflow({
-    name: 'screenplay-generation-workflow',
-    triggerSchema: PremiseStepInputSchema,
+    id: 'screenplay-generation-workflow',
+    inputSchema: PremiseStepInputSchema,
+    outputSchema: z.any()
   })
-    .step(premiseStep)
+    .then(premiseStep)
     .then(screenplayStep)
     .commit();
 }
@@ -27,9 +29,10 @@ export function createScreenplayWorkflow() {
  */
 export function createScreenplayModifierWorkflow() {
   return new Workflow({
-    name: 'screenplay-modifier-workflow',
-    triggerSchema: ScreenplayModifierInputSchema,
+    id: 'screenplay-modifier-workflow',
+    inputSchema: ScreenplayModifierInputSchema,
+    outputSchema: z.any()
   })
-    .step(screenplayModifierStep)
+    .then(screenplayModifierStep)
     .commit();
 }

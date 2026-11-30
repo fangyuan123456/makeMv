@@ -3,8 +3,9 @@
  * 项目工程管理与资产查询路由 (Projects Domain Route SSOT)
  */
 
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
+import { pauseActiveMasterPlanForProject } from '../../director/plan-orchestrator.js';
 import { getProjectSnapshot } from '../services/project-read.service.js';
 import {
   getStoryboardCanvas,
@@ -28,6 +29,14 @@ import { saveScreenplay, triggerScreenplayReview } from '../services/planner-ass
 import { sendError } from '../helpers.js';
 
 export const projectsRouter = Router();
+
+const pausePlanOnMutation: RequestHandler = (req, _res, next) => {
+  const projectId = req.params.id;
+  if (projectId) {
+    pauseActiveMasterPlanForProject(projectId);
+  }
+  next();
+};
 const store = ProjectStore.getInstance();
 
 async function projectMutationLock(req: any, res: any, next: any): Promise<void> {
@@ -106,28 +115,28 @@ projectsRouter.post('/:id/canvas/storyboard', saveStoryboardCanvas);
  * POST /api/projects/:id/canvas/storyboard/select-candidate
  * Body: { nodeId: string, taskId: string }
  */
-projectsRouter.post('/:id/canvas/storyboard/select-candidate', selectStoryboardCandidate);
+projectsRouter.post('/:id/canvas/storyboard/select-candidate', pausePlanOnMutation, selectStoryboardCandidate);
 
 /**
  * 上传角色或场景的参考图（垫图）
  * POST /api/projects/:id/upload-reference
  * Body: { filename: string, dataUrl: string, entityType: 'character' | 'location', entityId: string }
  */
-projectsRouter.post('/:id/upload-reference', uploadReference);
+projectsRouter.post('/:id/upload-reference', pausePlanOnMutation, uploadReference);
 
 /**
  * 实时更新实体属性 (如微调 promptZh 或清除 referenceImageUrl)
  * POST /api/projects/:id/entities/update
  * Body: { entityType: 'character' | 'location', entityId: string, updates: { promptZh?: string, referenceImageUrl?: string } }
  */
-projectsRouter.post('/:id/entities/update', updateEntity);
+projectsRouter.post('/:id/entities/update', pausePlanOnMutation, updateEntity);
 
 /**
  * 切换指定实体的激活版本 (Lookdev Version Switch)
  * POST /api/projects/:id/entities/select-version
  * Body: { entityType: 'character' | 'location', entityId: string, versionId: string }
  */
-projectsRouter.post('/:id/entities/select-version', selectEntityVersion);
+projectsRouter.post('/:id/entities/select-version', pausePlanOnMutation, selectEntityVersion);
 
 /**
  * 基于当前图的 AI 定向精修 (Image-to-Image / Ref2Image)
@@ -135,19 +144,19 @@ projectsRouter.post('/:id/entities/select-version', selectEntityVersion);
  * POST /api/projects/:id/entities/image-refine
  * Body: { entityType: 'character' | 'location', entityId: string, instruction: string, baseImageUrl?: string }
  */
-projectsRouter.post('/:id/entities/image-refine', refineEntityImage);
+projectsRouter.post('/:id/entities/image-refine', pausePlanOnMutation, refineEntityImage);
 
 /**
  * 分镜镜头首/末帧资产（版本库 / 提示词 / 定向微调）
  */
-projectsRouter.post('/:id/shots/select-version', selectShotVersion);
-projectsRouter.post('/:id/shots/update-prompt', updateShotPrompt);
-projectsRouter.post('/:id/shots/update-continuity', updateShotContinuity);
-projectsRouter.post('/:id/shots/refine', refineShotImage);
-projectsRouter.post('/:id/shooting-script/update', updateShootingScript);
+projectsRouter.post('/:id/shots/select-version', pausePlanOnMutation, selectShotVersion);
+projectsRouter.post('/:id/shots/update-prompt', pausePlanOnMutation, updateShotPrompt);
+projectsRouter.post('/:id/shots/update-continuity', pausePlanOnMutation, updateShotContinuity);
+projectsRouter.post('/:id/shots/refine', pausePlanOnMutation, refineShotImage);
+projectsRouter.post('/:id/shooting-script/update', pausePlanOnMutation, updateShootingScript);
 
 /**
  * 剧本正文保存与手动触发质量审查
  */
-projectsRouter.put('/:id/screenplay', saveScreenplay);
-projectsRouter.post('/:id/screenplay/review', triggerScreenplayReview);
+projectsRouter.put('/:id/screenplay', pausePlanOnMutation, saveScreenplay);
+projectsRouter.post('/:id/screenplay/review', pausePlanOnMutation, triggerScreenplayReview);

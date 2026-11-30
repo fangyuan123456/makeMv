@@ -4,22 +4,22 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { MockLanguageModelV1, simulateReadableStream } from 'ai/test';
-import { AgentRunner } from '../src/agents/runtime/runner.js';
-import { createIntentTools } from '../src/agents/runtime/intent-tool.js';
+import { DirectorAgent } from '../src/director/director.js';
+import { createIntentTools } from '../src/director/intent.js';
 import { LLMProvider } from '../src/llm/provider.js';
 import { getProjectDir } from '../src/project-store/artifact-fs.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
-import { getStoryboardContext } from '../src/agents/storyboard/context.js';
+import { getStoryboardContext } from '../src/director/domains/storyboard.js';
 import { buildBranchContext } from '../src/project-store/story-context.js';
 import { buildSceneAtmospherePrompt } from '../src/tools/film-production/lookdev-tool/location/prompt.js';
 
 const specs = [{ toolName: 'test.tool', title: '测试任务', description: '测试任务', schema: z.object({ value: z.number() }) }];
-class TestDirector extends AgentRunner<any> {
+class TestDirector extends DirectorAgent<any> {
   public repairResult: { intent: any; reply?: string } | null = null;
   protected assembleSystemPrompt() { return '测试导演'; }
-  public override async buildFullSystemPrompt() { return this.assembleSystemPrompt(); }
-  protected override getIntentToolSpecs() { return specs; }
-  protected override async repairInvalidIntentCall() { return this.repairResult; }
+  public async buildFullSystemPrompt() { return this.assembleSystemPrompt(); }
+  protected getIntentToolSpecs() { return specs; }
+  protected async repairInvalidIntentCall() { return this.repairResult; }
   public resolve(args: any) { return this.resolveDirectorIntent(args); }
 }
 
@@ -86,13 +86,18 @@ for (const repaired of [false, true]) test(`failed tool intent corrects executio
 
 test('director context uses the same branch graph as the generation tool', () => {
   const f = fixture();
-  const graph = { startNodeId: 'start', clips: ['start', 'a', 'b'].map(id => ({ id, title: id, video: '' })),
+  const clips = [
+    { id: 'start', title: '开篇', narrativeText: '出发', video: '' },
+    { id: 'a', title: '左路', narrativeText: '取得钥匙', video: '' },
+    { id: 'b', title: '右路', narrativeText: '空手返回', video: '' },
+  ];
+  const graph = { startNodeId: 'start', clips,
     interactions: [{ id: 'choice', kind: 'choice', prompt: '', outcomes: [] }],
     wiring: [{ from: 'start', to: 'choice', onOutcome: 'end' }, { from: 'choice', to: 'a', onOutcome: 'A' }, { from: 'choice', to: 'b', onOutcome: 'B' }] };
   try {
     const store = ProjectStore.getInstance();
     store.setArtifact(f.projectId, 'prd', graph);
-    store.setArtifact(f.projectId, 'story', '## start｜开篇\n出发\n## a｜左路\n取得钥匙\n## b｜右路\n空手返回');
+    store.setArtifact(f.projectId, 'screenplay_json', graph);
     const actual = getStoryboardContext(f.projectId, 'b');
     const expected = buildBranchContext(graph, 'b', { start: { narrativeText: '出发' } });
     assert.equal(actual.previousClipSummary, expected.previousClipSummary);
@@ -198,7 +203,7 @@ test('automatic summary may propose a next step when no user proposal exists', a
   const f = fixture();
   f.session.updateMessage(f.pending.id, { proposalResolved: true });
   const target = f.session.appendMessage({ role: 'assistant', content: '制作任务已完成', metadata: { summaryStatus: 'pending' } });
-  streamIntent({ action: 'propose', reply: '建议继续下一步', title: '下一步', tool: 'test.tool', params: { value: 9 } });
+  streamIntent({ action: 'propose', reply: '建议继续下一步', title: '下一步', operations: [{ tool: 'test.tool', title: '下一步', params: { value: 9 } }] });
   try {
     const result = await f.session.stream({ message: '复盘', isSystemTrigger: true, targetMessageId: target.id });
     assert.equal(result.intent?.action, 'propose');

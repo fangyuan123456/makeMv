@@ -31,9 +31,9 @@ export const screenplayModifierStep = createStep({
   description: '以已有全景剧本为唯一基准，遵照指令执行精准局部文本外科手术 (Text Patch)',
   inputSchema: ScreenplayModifierInputSchema,
   outputSchema: ScreenplayModifierOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = (context as any) || {};
-    const input = (ctx.triggerData || ctx.inputData || ctx || {}) as ScreenplayModifierInput;
+    const input = (ctx.inputData || ctx || {}) as ScreenplayModifierInput;
     const { projectId, instruction, targetAct } = input;
     const abortSignal = ctx.abortSignal || (input as any)?._context?.abortSignal;
 
@@ -139,6 +139,7 @@ export const screenplayModifierStep = createStep({
         : parseScreenplayMarkdownToStructured(existingScreenplay, outline);
 
     const agent = new Agent({
+      id: 'screenplay-structured-modifier-agent',
       name: 'screenplay-structured-modifier-agent',
       instructions: STRUCTURED_SCREENPLAY_PATCH_SYSTEM_PROMPT,
       model: LLMProvider.getModel(),

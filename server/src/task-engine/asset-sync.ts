@@ -18,8 +18,6 @@ import {
   recordEntityUpdated,
   recordPrdUpdated,
   recordScreenplayUpdated,
-  recordShotKeyframeUpdated,
-  recordShotPromptUpdated,
   recordShotVideoUpdated,
   recordStoryboardUpdated,
   recordEntitySpecUpdated,

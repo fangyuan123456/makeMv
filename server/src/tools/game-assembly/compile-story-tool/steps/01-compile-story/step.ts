@@ -14,9 +14,9 @@ export const compileStoryStep = createStep({
   description: '编译同步 story.json 与确定性底座 runtime/*',
   inputSchema: CompileStoryInputSchema,
   outputSchema: CompileStoryOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = context as any;
-    const input = ctx.triggerData || ctx.inputData || ctx;
+    const input = ctx.inputData || ctx;
     return executeCompileStoryOnly({
       projectId: input.projectId,
       title: input.title,

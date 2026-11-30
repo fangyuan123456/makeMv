@@ -8,8 +8,8 @@ import { ProjectStore } from '../../../../../project-store/ProjectStore.js';
 import { Agent } from '@mastra/core/agent';
 import { LLMProvider } from '../../../../../llm/index.js';
 import { generateStructured } from '../../../../../utils/llm-diagnostics.js';
+import { z } from 'zod';
 import {
-  TechPlanStepInputSchema,
   TechPlanStepOutputSchema,
   type TechFileSpec,
   type TechPlanStepInput,
@@ -198,11 +198,11 @@ export function normalizeTechPlan(raw: TechPlanStepOutput): TechPlanStepOutput {
 export const techPlanStep = createStep({
   id: 'tech-plan-step',
   description: '根据策划案 PRD 与分幕数据，自主规划前端工程文件划分与依赖拓扑',
-  inputSchema: TechPlanStepInputSchema,
+  inputSchema: z.any(),
   outputSchema: TechPlanStepOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = context as any;
-    const input = (ctx?.triggerData || ctx?.inputData || ctx || {}) as TechPlanStepInput;
+    const input = (ctx?.inputData || ctx || {}) as TechPlanStepInput;
     const { projectId } = input;
 
     const store = ProjectStore.getInstance();
@@ -226,6 +226,7 @@ export const techPlanStep = createStep({
     const abortSignal = (input as any)?.abortSignal || (input as any)?._context?.abortSignal;
 
     const agent = new Agent({
+      id: 'interactive-runtime-architect-agent',
       name: 'interactive-runtime-architect-agent',
       instructions: buildTechPlanSystemPrompt(),
       model: LLMProvider.getModel(),

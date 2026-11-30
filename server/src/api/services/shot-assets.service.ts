@@ -20,10 +20,8 @@ import {
   type ShotFrameVersion,
   type ShotVideoVersion,
 } from '../../project-store/shot-frame-versions.js';
-import { recordShotKeyframeUpdated, recordShotPromptUpdated, recordStoryboardUpdated } from '../../project-store/freshness.js';
+import { recordShotPromptUpdated, recordStoryboardUpdated } from '../../project-store/freshness.js';
 import { atomicWriteJsonSync } from '../../utils/atomicFile.js';
-import { compileVisualEditPrompt } from '../../tools/film-production/shared/visual-edit-prompt.js';
-import { taskDispatcher } from '../../task-engine/index.js';
 import { sendError } from '../helpers.js';
 
 const store = ProjectStore.getInstance();

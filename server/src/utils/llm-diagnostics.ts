@@ -25,7 +25,7 @@ import {
   getRunContext,
   isAbortError,
   RunAbortedError,
-} from '../workflow-engine/run-context.js';
+} from '../utils/run-context.js';
 import {
   isTruncationFailure,
   rescueCompletedPrefix,
@@ -217,8 +217,23 @@ export async function generateStructured<S extends ZodTypeAny>(params: {
     throw new RunAbortedError(`【${params.label}】任务已被取消`);
   }
 
-  const effectiveModel = params.model || (agent?.model as LanguageModelV1) || LLMProvider.getModel();
-  const effectiveSystem = params.system || agent?.instructions;
+  let agentModel: LanguageModelV1 | undefined;
+  if (!params.model && agent) {
+    try {
+      agentModel = (await agent.getModel()) as unknown as LanguageModelV1;
+    } catch {
+      agentModel = undefined;
+    }
+  }
+  const effectiveModel = params.model || agentModel || LLMProvider.getModel();
+  const rawAgentInstructions = !params.system && agent ? await agent.getInstructions() : undefined;
+  const effectiveSystem =
+    params.system ||
+    (typeof rawAgentInstructions === 'string'
+      ? rawAgentInstructions
+      : Array.isArray(rawAgentInstructions)
+      ? rawAgentInstructions.map((i: any) => (typeof i === 'string' ? i : i?.content || '')).join('\n')
+      : (rawAgentInstructions as any)?.content || undefined);
 
   try {
     const response = await generateObject({

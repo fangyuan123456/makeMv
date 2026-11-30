@@ -21,9 +21,10 @@ export const assetManifestModifierStep = createStep({
   description: '对全剧核心资产清单执行增删改定向调整（支持结构化高精度操作与自然语言 LLM 微调）',
   inputSchema: AssetManifestModifierInputSchema,
   outputSchema: AssetManifestModifierOutputSchema,
-  execute: async ({ context }) => {
-    const ctx = (context as any) || {};
-    const input = (ctx.triggerData || ctx.inputData || ctx || {}) as AssetManifestModifierInput;
+  execute: async (context: any) => {
+    const rawArg = (context as any) || {};
+    const ctx = (rawArg.context && !rawArg.inputData && !rawArg.triggerData ? rawArg.context : rawArg) || {};
+    const input = (ctx.inputData || ctx || {}) as AssetManifestModifierInput;
     const store = ProjectStore.getInstance();
     const abortSignal = (input as any)?.abortSignal || (input as any)?._context?.abortSignal;
 
@@ -138,6 +139,7 @@ export const assetManifestModifierStep = createStep({
 
     // 自然语言指令微调通道
     const agent = new Agent({
+      id: 'asset-manifest-modifier',
       name: 'asset-manifest-modifier',
       instructions: '你是资深影视制片统筹。严格依据创作者指令，对既有资产清单进行增删改微调，输出标准结构。',
       model: LLMProvider.getModel(),

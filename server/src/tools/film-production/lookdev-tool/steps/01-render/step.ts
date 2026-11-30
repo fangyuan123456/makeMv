@@ -4,7 +4,6 @@ import type { TaskExecutionContext } from '../../../../base/task-tool.js';
 import {
   LookdevStepInputSchema,
   LookdevOutputSchema,
-  type LookdevOutput,
   type LookdevTarget,
 } from './schema.js';
 
@@ -20,9 +19,9 @@ export function createLookdevRenderStep(renderTarget: RenderLookdevTarget) {
     description: '为单个角色、场景或道具执行原子定妆渲染并落盘',
     inputSchema: LookdevStepInputSchema,
     outputSchema: LookdevOutputSchema,
-    execute: async ({ context }) => {
+    execute: async (context: any) => {
       const ctx = context as any;
-      const input = LookdevStepInputSchema.parse(ctx?.triggerData || ctx?.inputData || ctx || {});
+      const input = (ctx?.inputData || ctx || {}) as LookdevTarget & { _context?: TaskExecutionContext };
       const execution = input._context as TaskExecutionContext;
       const entities = ProjectStore.getInstance().getArtifact<any>(input.projectId, 'lookdev_entities');
       if (!entities) throw new Error('项目尚未提取视觉资产');

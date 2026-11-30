@@ -19,9 +19,8 @@ import {
   resolveVisionImages,
   _setVisionPerceiverForTest,
 } from '../src/llm/vision-perception.js';
-import { LookdevAgent } from '../src/agents/lookdev/agent.js';
-import { StoryboardAgent } from '../src/agents/storyboard/agent.js';
-import { partitionPlanWaves } from '../src/agents/runtime/task-events.js';
+import { DirectorAgent } from '../src/director/director.js';
+import { partitionPlanWaves } from '../src/task-engine/index.js';
 import { taskDispatcher, taskStore, taskToolRegistry } from '../src/task-engine/index.js';
 import { BaseTaskTool } from '../src/tools/base/task-tool.js';
 
@@ -114,7 +113,7 @@ test('Universal Vision Perception supports multi-image observation, question-awa
       },
     ]);
 
-    const lookdevAgent = new LookdevAgent({ projectId });
+    const lookdevAgent = new DirectorAgent({ projectId });
     const lookdevRefs = (lookdevAgent as any).resolveFocusImages({
       location: '视觉定妆工坊 · 角色展台',
       target: { kind: 'character', id: 'char_a', label: '艾琳' },
@@ -133,7 +132,7 @@ test('Universal Vision Perception supports multi-image observation, question-awa
     assert.equal(galleryCandidateRefs[0].role, '当前展台候选角色实图');
     assert.match(galleryCandidateRefs[0].label, /艾琳\(ID: char_a\)/);
 
-    const sbAgent = new StoryboardAgent({ projectId, clipId: 'c1' });
+    const sbAgent = new DirectorAgent({ projectId, clipId: 'c1' });
     const sbRefs = (sbAgent as any).resolveFocusImages({
       location: '单镜头处理页 · 末帧处理',
       target: { kind: 'shot', id: 's1', label: '镜头 01' },
@@ -358,7 +357,7 @@ test('AgentRunner merges user chat image attachments ahead of viewport images an
   });
 
   try {
-    const agent = new LookdevAgent({ projectId });
+    const agent = new DirectorAgent({ projectId });
     const attUrl = `/media/${projectId}/assets/chat/ref_style.png`;
     // 验证会话持久化严格保留图片附件
     agent.appendMessage({

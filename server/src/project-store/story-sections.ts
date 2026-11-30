@@ -6,7 +6,6 @@
  * 供接口读取、分镜规划工具与分镜导演上下文统一消费。
  */
 
-import { ProjectStore } from './ProjectStore.js';
 import { resolveProjectStorySource } from './story-source.js';
 
 export interface StorySection {

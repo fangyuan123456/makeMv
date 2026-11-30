@@ -94,6 +94,7 @@ export async function runScreenplayReview(
     markReviewRunning(projectId, SCREENPLAY_REVIEW_KEY, content);
     try {
       const agent = new Agent({
+        id: 'screenplay-reviewer-agent',
         name: 'screenplay-reviewer-agent',
         instructions: buildScreenplayReviewerSystemPrompt(),
         model: LLMProvider.getModel(),

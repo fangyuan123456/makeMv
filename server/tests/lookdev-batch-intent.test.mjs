@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { LookdevAgent } from '../dist/agents/lookdev/agent.js';
-import { lookdevCapabilities } from '../dist/agents/lookdev/capabilities.js';
+import { DirectorAgent } from '../dist/director/director.js';
+import { lookdevCapabilities } from '../dist/director/domains/lookdev.js';
 import { ProjectStore } from '../dist/project-store/ProjectStore.js';
 
 test('Lookdev operations Plan proposal is properly validated and approved', () => {
@@ -26,7 +26,7 @@ test('Lookdev operations Plan proposal is properly validated and approved', () =
   store.getArtifact = (_projectId, name) => (name === 'lookdev_entities' ? entities : null);
 
   try {
-    const agent = Object.create(LookdevAgent.prototype);
+    const agent = Object.create(DirectorAgent.prototype);
     agent.projectId = 'batch-test';
     agent.getIntentToolSpecs = () => lookdevCapabilities();
     agent.getMessages = () => messages;
@@ -92,7 +92,7 @@ test('asset modification intent accepts deleting an item', async () => {
         }
       : null;
   try {
-    const agent = Object.create(LookdevAgent.prototype);
+    const agent = Object.create(DirectorAgent.prototype);
     agent.projectId = 'delete-item-test';
     agent.getIntentToolSpecs = () => [
       {
@@ -123,7 +123,7 @@ test('asset modification intent accepts deleting an item', async () => {
 });
 
 test('one Plan approval dispatches all operations bound to a single parent message with planSteps', async () => {
-  const { dispatchApprovedIntent } = await import('../dist/agents/runtime/task-events.js');
+  const { dispatchApprovedIntent } = await import('../dist/director/plan-orchestrator.js');
   const { taskDispatcher, taskStore } = await import('../dist/task-engine/index.js');
   const originalDispatch = taskDispatcher.dispatch;
   const originalGetTask = taskStore.getTask;

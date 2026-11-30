@@ -3,13 +3,15 @@
  */
 
 import { Workflow } from '@mastra/core/workflows';
+import { z } from 'zod';
 import { ShotMotionPromptInputSchema, shotMotionPromptStep } from './steps/01-motion-prompt/index.js';
 
 export function createShotMotionPromptWorkflow() {
   return new Workflow({
-    name: 'shot-motion-prompt-workflow',
-    triggerSchema: ShotMotionPromptInputSchema,
+    id: 'shot-motion-prompt-workflow',
+    inputSchema: ShotMotionPromptInputSchema,
+    outputSchema: z.any()
   })
-    .step(shotMotionPromptStep)
+    .then(shotMotionPromptStep)
     .commit();
 }

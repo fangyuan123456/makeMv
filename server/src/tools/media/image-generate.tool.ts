@@ -3,7 +3,7 @@
  * 纯物理生图算力原子工具 (Pure Tool SSOT)
  */
 
-import { createTool } from '../../mastra-compat/index.js';
+import { createTool } from '../../llm/compat/index.js';
 import { z } from 'zod';
 import fs from 'fs';
 import path from 'path';
@@ -12,7 +12,7 @@ import { MediaDownloader } from '../../media/MediaDownloader.js';
 import { MediaResolver } from '../../media/MediaResolver.js';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { config } from '../../utils/config.js';
-import { getRunContext, throwIfRunAborted } from '../../workflow-engine/run-context.js';
+import { getRunContext, throwIfRunAborted } from '../../utils/run-context.js';
 import { compileMediaPrompt } from '../../media/compiler/media-semantic-compiler.js';
 
 export const IMAGE_GENERATE_TOOL_ID = 'generate_image';
@@ -62,7 +62,7 @@ export const imageGenerateTool = createTool({
   id: IMAGE_GENERATE_TOOL_ID,
   description: '调用底座真实文生图算力引擎（ComfyUI 工作流 / Mock），自动编译纯自然语言与资产库多图映射，生成高质量画面并安全落盘至本地持久化工程目录。',
   inputSchema: ImageGenerateInputSchema,
-  execute: async ({ context }) => {
+  execute: async ({ context }: any) => {
     const {
       projectId,
       prompt,

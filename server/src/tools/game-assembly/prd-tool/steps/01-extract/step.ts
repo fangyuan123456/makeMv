@@ -32,9 +32,9 @@ export const extractScriptStep = createStep({
   description: '从完整 Markdown 剧本中提取分幕切片、互动抉择点与结局结构',
   inputSchema: ExtractStepInputSchema,
   outputSchema: ExtractedScriptStructureSchema,
-  execute: async ({ context }) => {
-    // 刚性消费 Mastra 微内核工作流标准 TriggerData，杜绝任何下游多路猜测
-    const input = ((context as any)?.triggerData || (context as any)) as ExtractStepInput;
+  execute: async (context: any) => {
+    // 刚性消费 Mastra 1.86.0 工作流标准 inputData
+    const input = ((context as any)?.inputData || (context as any)) as ExtractStepInput;
     const projectId = input?.projectId;
 
     if (!projectId || typeof projectId !== 'string') {
@@ -194,6 +194,7 @@ export const extractScriptStep = createStep({
 
     // 兜底：无 outline.json 的历史数据仍走大模型抽取
     const agent = new Agent({
+      id: 'script-parser-agent',
       name: 'script-parser-agent',
       instructions: buildScriptToPrdSystemPrompt(),
       model: LLMProvider.getModel(),

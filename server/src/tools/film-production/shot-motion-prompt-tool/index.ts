@@ -16,10 +16,7 @@ import {
   type ShotMotionPromptInput,
   type ShotMotionPromptOutput,
 } from './steps/01-motion-prompt/index.js';
-import {
-  ShotMotionPromptModifierInputSchema,
-  type ShotMotionPromptModifierInput,
-} from './modifier/index.js';
+import { type ShotMotionPromptModifierInput } from './modifier/index.js';
 
 export * from './steps/01-motion-prompt/index.js';
 export * from './modifier/index.js';

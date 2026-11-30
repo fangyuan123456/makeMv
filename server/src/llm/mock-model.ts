@@ -1123,7 +1123,7 @@ export class MockLanguageModel implements LanguageModelV1 {
                       ? '当前阶段一策划案已存在，暂无处于挂起待审批状态的阶段推进任务；如需调整请告诉我具体修改意见。'
                       : toolVerdict === 'downgraded_modify_to_start_pipeline'
                         ? '当前尚未立项产出，已将您的设想整理为待确认立项提案，请确认后启动推演。'
-                        : '你好！我是中枢路由总控 RouterAgent。我已为您梳理核心设定与冲突张力，随时可以确认下方提议卡片开工，或继续补充细节。';
+                        : '你好！我是 MakeMv AI 总导演。我已为您梳理核心设定与冲突张力，随时可以确认下方提议卡片开工，或继续补充细节。';
     const stream = new ReadableStream<LanguageModelV1StreamPart>({
       start(controller) {
         controller.enqueue({ type: 'text-delta', textDelta: text });

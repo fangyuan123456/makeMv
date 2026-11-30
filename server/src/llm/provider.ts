@@ -10,14 +10,14 @@
 import type { LanguageModelV1 } from 'ai';
 import { createOpenAI } from '@ai-sdk/openai';
 import { MockLanguageModel } from './mock-model.js';
-import { healStructuredObjectText } from '../mastra-compat/jsonHealing.js';
+import { healStructuredObjectText } from './compat/jsonHealing.js';
 import { config } from '../utils/config.js';
-import { ConcurrencyPool } from '../workflow-engine/concurrency.js';
+import { ConcurrencyPool } from '../utils/concurrency.js';
 import {
   RunAbortedError,
   combineAbortSignals,
   getRunContext,
-} from '../workflow-engine/run-context.js';
+} from '../utils/run-context.js';
 
 /**
  * 是否需要在请求体中注入 enable_thinking=false。
@@ -283,6 +283,22 @@ export class LLMProvider {
             return val.bind(active);
           }
           return val;
+        },
+        has(_target, prop) {
+          const active = LLMProvider.getActiveModel();
+          return prop in active;
+        },
+        ownKeys() {
+          const active = LLMProvider.getActiveModel();
+          return Reflect.ownKeys(active);
+        },
+        getOwnPropertyDescriptor(_target, prop) {
+          const active = LLMProvider.getActiveModel();
+          const desc = Reflect.getOwnPropertyDescriptor(active, prop);
+          if (desc) {
+            return { ...desc, configurable: true };
+          }
+          return undefined;
         },
       });
     }

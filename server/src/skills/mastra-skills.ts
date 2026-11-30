@@ -13,8 +13,8 @@
  */
 
 import { z } from 'zod';
-import { createTool } from '../mastra-compat/createTool.js';
-import { getSkill, getAllSkills, type CinematicSkill } from './skill-loader.js';
+import { createTool } from '../llm/compat/createTool.js';
+import { getAllSkills } from './skill-loader.js';
 
 export interface InlineSkillInput {
   /** 技能唯一标识符 (小写字母/数字/中划线) */

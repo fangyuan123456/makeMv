@@ -5,7 +5,6 @@
 
 import React, { useState } from 'react';
 import type { ProjectData, TaskRecord } from '../../../types/index.js';
-import { DirectorFloatingBubble } from '../chat/DirectorFloatingBubble.js';
 
 interface GameStageProps {
   projectId: string;
@@ -117,14 +116,6 @@ export const GameStage: React.FC<GameStageProps> = ({
           />
         </div>
       </div>
-
-      {/* 游戏总装与调优悬浮导演机器人 */}
-      <DirectorFloatingBubble
-        mode="game"
-        projectId={projectId}
-        tasks={tasks}
-        onRefreshProject={onRefreshProject}
-      />
     </div>
   );
 };

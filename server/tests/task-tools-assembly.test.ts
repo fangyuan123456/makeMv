@@ -138,7 +138,7 @@ async function testDualCallbackAndPackaging() {
       onResult: (result) => {
         receivedResult = result;
         sequence.push('STAGE_2:onResult');
-        console.log(`[回调 2] 异步捕获执行结果，成功状态: ${result.success}`);
+        console.log(`[回调 2] 异步捕获执行结果，成功状态: ${result.success}${result.error ? `, error: ${result.error}` : ''}`);
       },
     }
   );

@@ -2,22 +2,25 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import { z } from 'zod';
-import { GenericAgent } from '../src/agents/generic/agent.js';
-import { LookdevAgent } from '../src/agents/lookdev/agent.js';
-import { PlannerAgent } from '../src/agents/planner/agent.js';
-import { StoryboardAgent } from '../src/agents/storyboard/agent.js';
-import { GameAssemblyAgent } from '../src/agents/game-assembly/agent.js';
-import { AgentFactory } from '../src/agents/registry.js';
-import { mergeStreamedAndToolReply } from '../src/agents/runtime/runner.js';
-import { createIntentTools } from '../src/agents/runtime/intent-tool.js';
+import { DirectorAgent } from '../src/director/director.js';
+import { evaluateGameAssemblyPhase } from '../src/director/domains/game-assembly.js';
+import { mergeStreamedAndToolReply } from '../src/director/context.js';
+import { createIntentTools, DirectorIntentResolver } from '../src/director/intent.js';
 import { JsonStreamStringExtractor } from '../src/utils/JsonStreamStringExtractor.js';
-import { dispatchApprovedIntent } from '../src/agents/runtime/task-events.js';
-import { taskStore, taskToolRegistry } from '../src/task-engine/index.js';
+import { buildTrailingPhasePlaceholders, dispatchApprovedIntent } from '../src/director/plan-orchestrator.js';
+import { taskDispatcher, taskStore, taskToolRegistry } from '../src/task-engine/index.js';
 import { BaseTaskTool } from '../src/tools/base/task-tool.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
 import { mergeExtractedEntities } from '../src/project-store/entity-preservation.js';
 import { getProjectDir } from '../src/project-store/artifact-fs.js';
-import { summaryEvents } from '../src/agents/runtime/summary-events.js';
+import {
+  ensurePlanSummary,
+  hydratePlanSteps,
+  isPlanStepTerminal,
+  registerSummaryDelegate,
+  summaryEvents,
+} from '../src/director/summary-runner.js';
+import { AgentSessionStore } from '../src/director/session-store.js';
 import { applyCharacterPoseConstraint } from '../src/tools/film-production/lookdev-tool/character/prompt.js';
 import { renderLookdevTarget } from '../src/tools/film-production/lookdev-tool/render.js';
 import { MediaProviderFactory } from '../src/media/providers/MediaProviderFactory.js';
@@ -43,7 +46,7 @@ test('summary stream replays its current text and flushes pending chunks before 
 test('session IDs cannot escape the project chat directory', () => {
   const projectId = `test_session_path_${Date.now()}`;
   assert.throws(
-    () => new GenericAgent({ projectId, sessionId: '../outside' }),
+    () => new DirectorAgent({ projectId, sessionId: '../outside' }),
     /非法会话 ID/
   );
   fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
@@ -62,7 +65,7 @@ class InstantTool extends BaseTaskTool<{ value: number }, { value: number }> {
   }
 }
 
-class IntentTestAgent extends GenericAgent {
+class IntentTestAgent extends DirectorAgent {
   protected override getIntentToolSpecs() {
     return [
       {
@@ -87,7 +90,7 @@ test('lookdev agent resolves a single-entity propose intent correctly', () => {
     locations: [],
     items: [],
   });
-  const session = new LookdevAgent({ projectId });
+  const session = new DirectorAgent({ projectId });
   try {
     // 单实体原子工具契约：直接 targetKind + targetId 参数
     const proposal = (session as any).resolveDirectorIntent({
@@ -141,7 +144,7 @@ test('approval only executes the pending proposal and its saved parameters', () 
 
 test('approval rejects malformed saved asset modification parameters', () => {
   const projectId = `test_invalid_saved_proposal_${Date.now()}`;
-  const session = new LookdevAgent({ projectId, sessionId: 'lookdev' });
+  const session = new DirectorAgent({ projectId, sessionId: 'lookdev' });
   try {
     session.appendMessage({
       role: 'assistant',
@@ -189,15 +192,15 @@ test('approving a proposal card binds its ID and is idempotent without another m
 test('approval dispatch and completion summary belong to the server workflow', async () => {
   const projectId = `test_chat_workflow_${Date.now()}`;
   const sessionId = 'workflow_test';
-  const session = new GenericAgent({ projectId, sessionId });
-  const originalStream = GenericAgent.prototype.stream;
+  const session = new DirectorAgent({ projectId, sessionId });
+  const originalStream = DirectorAgent.prototype.stream;
   let summaryCalls = 0;
   const streamEvents: string[] = [];
   const unsubscribe = summaryEvents.subscribe((event) => {
     if (event.projectId === projectId) streamEvents.push(event.type);
   });
 
-  (GenericAgent.prototype as any).stream = async function (options: any) {
+  (DirectorAgent.prototype as any).stream = async function (options: any) {
     assert.equal(options.isSystemTrigger, true);
     assert.ok(options.targetMessageId);
     summaryCalls++;
@@ -256,7 +259,7 @@ test('approval dispatch and completion summary belong to the server workflow', a
     assert.equal(result.task.taskId, saved.taskId);
     assert.equal(summaryCalls, 1);
   } finally {
-    GenericAgent.prototype.stream = originalStream;
+    DirectorAgent.prototype.stream = originalStream;
     unsubscribe();
     fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
   }
@@ -338,7 +341,7 @@ test('JsonStreamStringExtractor only extracts top-level target key and skips non
 
 test('storyboard agent injects current clipId for single-step storyboard planning', () => {
   const projectId = `test_sb_clip_${Date.now()}`;
-  const session = new StoryboardAgent({ projectId, clipId: 'c2' });
+  const session = new DirectorAgent({ projectId, clipId: 'c2' });
   try {
     const intent = (session as any).resolveDirectorIntent({
       action: 'propose',
@@ -360,15 +363,11 @@ test('game assembly agent routing, phase evaluation, and post task SOP deduction
   const projectId = `test_game_assembly_${Date.now()}`;
   const store = ProjectStore.getInstance();
   try {
-    // 1. AgentFactory 支持 'game' 路由创建 GameAssemblyAgent
-    const agentViaGame = AgentFactory.create('game', { projectId });
-    assert.ok(agentViaGame instanceof GameAssemblyAgent, '传入 "game" 必须正确创建 GameAssemblyAgent');
-
-    const agentViaAssembly = AgentFactory.create('game-assembly', { projectId });
-    assert.ok(agentViaAssembly instanceof GameAssemblyAgent, '传入 "game-assembly" 必须正确创建 GameAssemblyAgent');
+    // 1. DirectorAgent 支持游戏总装域能力
+    const agentViaGame = new DirectorAgent({ projectId });
 
     // 2. 状态机评估：无 PRD 时为 WAITING_FOR_PRD
-    const evalWaiting = GameAssemblyAgent.evaluatePhase(projectId);
+    const evalWaiting = evaluateGameAssemblyPhase(projectId);
     assert.equal(evalWaiting.phase, 'WAITING_FOR_PRD');
     assert.equal(evalWaiting.hasPrd, false);
 
@@ -376,7 +375,7 @@ test('game assembly agent routing, phase evaluation, and post task SOP deduction
     store.setArtifact(projectId, 'prd', {
       clips: [{ id: 'c1', title: '第一幕' }, { id: 'c2', title: '第二幕' }],
     });
-    const evalReady = GameAssemblyAgent.evaluatePhase(projectId);
+    const evalReady = evaluateGameAssemblyPhase(projectId);
     assert.equal(evalReady.phase, 'READY_TO_BUILD');
     assert.equal(evalReady.hasPrd, true);
     assert.equal(evalReady.clipCount, 2);
@@ -425,11 +424,10 @@ test('game assembly agent routing, phase evaluation, and post task SOP deduction
     );
     assert.ok(compilePrompt.includes('action="chat_only"'), 'compile_story 必须引导以 chat_only 自然收官');
 
-    // 7. 验证 SOP 阶段顺位：game.prd -> game.assembly，落盘后即全流程收敛完工
-    const pipelineStages = (agentViaGame as any).getPipelineStageSequence();
-    assert.equal(pipelineStages.length, 2);
-    assert.equal(pipelineStages[0].tool, 'game.prd');
-    assert.equal(pipelineStages[1].tool, 'game.assembly');
+    // 7. 验证 DirectorAgent 已挂载 game.prd 与 game.assembly 全链路能力
+    const specs = (agentViaGame as any).getIntentToolSpecs();
+    assert.ok(specs.some((s: any) => s.toolName === 'game.prd'), '应包含 game.prd');
+    assert.ok(specs.some((s: any) => s.toolName === 'game.assembly'), '应包含 game.assembly');
   } finally {
     fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
   }
@@ -472,8 +470,8 @@ test('single-step propose and modify validate tool input schema upfront', () => 
 
 test('planner prompt includes funnel matrix and session state exposes pending proposals for all agents', async () => {
   const projectId = `test_state_section_${Date.now()}`;
-  const planner = new PlannerAgent({ projectId });
-  const lookdev = new LookdevAgent({ projectId });
+  const planner = new DirectorAgent({ projectId });
+  const lookdev = new DirectorAgent({ projectId });
   try {
     const plannerPrompt = await planner.buildFullSystemPrompt();
     assert.match(plannerPrompt, /意图决策漏斗/);
@@ -518,18 +516,17 @@ test('createIntentTools narrows actions without pending proposal and enforces ta
   // 无待审提案时，禁止选择 modify / approve
   assert.equal(schema.safeParse({ action: 'modify', reply: '修改' }).success, false);
   assert.equal(schema.safeParse({ action: 'approve', reply: '同意' }).success, false);
-  // tool 必须命中真实枚举值
+  // operations 内 tool 必须命中真实枚举值
   assert.equal(
-    schema.safeParse({ action: 'propose', tool: 'film.nonexistent', reply: '测试' }).success,
+    schema.safeParse({ action: 'propose', operations: [{ tool: 'film.nonexistent', title: '测试', params: {} }], reply: '测试' }).success,
     false
   );
-  assert.equal(schema.safeParse({ action: 'propose', tool: 'film.lookdev', params: {}, description: '角色定妆', reply: '重出定妆' }).success, true);
   assert.equal(schema.safeParse({ action: 'propose', operations: [{ tool: 'film.lookdev', title: '角色定妆', params: {} }], description: '批量定妆', reply: '开始定妆' }).success, true);
 
   // 存在待审提案时，开放 modify / approve
   const withPending = createIntentTools(specs, false, true)!;
   assert.equal(withPending.emit_director_intent.inputSchema.safeParse({ action: 'approve', reply: '同意' }).success, true);
-  assert.equal(withPending.emit_director_intent.inputSchema.safeParse({ action: 'approve', reply: '同意', params: {} }).success, false);
+  assert.equal(withPending.emit_director_intent.inputSchema.safeParse({ action: 'approve', reply: '同意', operations: [{ tool: 'film.lookdev', title: '定妆', params: {} }] }).success, false);
 });
 
 test('AgentRunner silently repairs invalid tool call missing targetTool', async () => {
@@ -764,7 +761,7 @@ test('visual edits update the selected image directly and record version history
 
 test('AgentRunner injects memory-only pending_proposal_context envelope into user turn when proposal is pending', () => {
   const projectId = `test_envelope_${Date.now()}`;
-  const session = new LookdevAgent({ projectId });
+  const session = new DirectorAgent({ projectId });
   try {
     session.appendMessage({
       role: 'assistant',
@@ -787,6 +784,393 @@ test('AgentRunner injects memory-only pending_proposal_context envelope into use
     // 落盘历史中无任何信封标签
     const diskMessages = session.getMessages();
     assert.equal(diskMessages.every((m) => !m.content.includes('<pending_proposal_context>')), true);
+  } finally {
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('DirectorIntentResolver and buildTrailingPhasePlaceholders honor planScope endPhase and onlyStale', () => {
+  const specs = [
+    {
+      toolName: 'planner.screenplay_writer',
+      title: '互动全景剧本',
+      description: '生成全景剧本',
+      schema: z.object({ projectId: z.string(), userPrompt: z.string() }),
+    },
+  ];
+
+  const proposeIntent = DirectorIntentResolver.resolve({
+    args: {
+      action: 'propose',
+      tool: 'planner.screenplay_writer',
+      title: '全景剧本与定妆',
+      description: '先推进到视觉定妆阶段',
+      params: { userPrompt: '悬疑古宅' },
+      planScope: { endPhase: 'lookdev', targetClipIds: ['clip_1'], onlyStale: true },
+      reply: '已生成阶段至定妆的方案。',
+    },
+    projectId: 'proj_plan_scope',
+    specs,
+  });
+
+  assert.ok(proposeIntent);
+  assert.deepEqual(proposeIntent.planScope, {
+    endPhase: 'lookdev',
+    targetClipIds: ['clip_1'],
+    onlyStale: true,
+  });
+
+  const approveIntent = DirectorIntentResolver.resolve({
+    args: {
+      action: 'approve',
+      reply: '好的，开始执行。',
+    },
+    projectId: 'proj_plan_scope',
+    specs,
+    pendingProposal: proposeIntent,
+  });
+
+  assert.ok(approveIntent);
+  assert.deepEqual(approveIntent.planScope, {
+    endPhase: 'lookdev',
+    targetClipIds: ['clip_1'],
+    onlyStale: true,
+  });
+
+  const lookdevOnlyPlaceholders = buildTrailingPhasePlaceholders('phase_planner', 'lookdev');
+  assert.deepEqual(
+    lookdevOnlyPlaceholders.map((p) => p.phaseId),
+    ['phase_lookdev']
+  );
+
+  const plannerOnlyPlaceholders = buildTrailingPhasePlaceholders('phase_planner', 'planner');
+  assert.equal(plannerOnlyPlaceholders.length, 0);
+
+  const fullPlaceholders = buildTrailingPhasePlaceholders('phase_planner', 'game');
+  assert.deepEqual(
+    fullPlaceholders.map((p) => p.phaseId),
+    ['phase_lookdev', 'phase_storyboard', 'phase_game']
+  );
+
+  const fullGameProposal = DirectorIntentResolver.resolve({
+    projectId: 'proj_scope_phases',
+    specs,
+    args: {
+      action: 'propose',
+      title: '互动影游全流程',
+      operations: [{ tool: 'planner.screenplay_writer', title: '剧本推演', params: { userPrompt: '做个游戏' } }],
+      planScope: { endPhase: 'game' },
+      reply: '已出全流程方案。',
+    },
+  });
+  assert.equal(fullGameProposal?.planPhases?.length, 4);
+  assert.deepEqual(
+    fullGameProposal?.planPhases?.[2]?.tools.map((t) => t.tool),
+    ['film.shooting_script', 'film.shot_video']
+  );
+
+  const singleStageProposal = DirectorIntentResolver.resolve({
+    projectId: 'proj_scope_single',
+    specs,
+    args: {
+      action: 'propose',
+      title: '单阶段剧本',
+      operations: [{ tool: 'planner.screenplay_writer', title: '剧本推演', params: { userPrompt: '写剧本' } }],
+      reply: '已出剧本方案。',
+    },
+  });
+  assert.equal(singleStageProposal?.planPhases, undefined);
+
+  const customSpecs = [
+    ...specs,
+    {
+      toolName: 'film.asset_manifest',
+      title: '资产清单',
+      description: '提取资产清单',
+      schema: z.object({ projectId: z.string() }),
+    },
+    {
+      toolName: 'film.shooting_script',
+      title: '分镜摄制台本',
+      description: '生成分镜台本',
+      schema: z.object({ projectId: z.string(), clipId: z.string() }),
+    },
+  ];
+  const customPlannedProposal = DirectorIntentResolver.resolve({
+    projectId: 'proj_custom_planned_phases',
+    specs: customSpecs,
+    args: {
+      action: 'propose',
+      title: '从剧本做到分镜台本',
+      operations: [{ tool: 'planner.screenplay_writer', title: '剧本推演', params: { userPrompt: '写悬疑剧本' } }],
+      plannedPhases: [
+        {
+          phaseId: 'phase_planner',
+          phaseTitle: '阶段 1 · 剧本',
+          tools: [{ tool: 'planner.screenplay_writer', label: '全景剧本' }],
+        },
+        {
+          phaseId: 'phase_lookdev',
+          phaseTitle: '阶段 2 · 定妆',
+          tools: [{ tool: 'film.asset_manifest', label: '资产清单' }],
+        },
+        {
+          phaseId: 'phase_storyboard',
+          phaseTitle: '阶段 3 · 台本',
+          tools: [{ tool: 'film.shooting_script', label: '分镜摄制台本', dynamic: true }],
+        },
+      ],
+      reply: '已按要求规划至分镜台本。',
+    },
+  });
+  assert.equal(customPlannedProposal?.planPhases?.length, 3);
+  assert.equal(customPlannedProposal?.planScope?.endPhase, 'storyboard');
+  assert.equal(customPlannedProposal?.planScope?.endTool, 'film.shooting_script');
+});
+
+test('failed masterPlan marks pending_phase placeholders as cancelled and triggers post-plan summary', async () => {
+  const projectId = `test_master_fail_${Date.now()}`;
+  const store = new AgentSessionStore(projectId, 'director');
+  try {
+    const failedTaskId = `task_fail_${Date.now()}`;
+    taskStore.saveTask({
+      taskId: failedTaskId,
+      projectId,
+      toolName: 'planner.screenplay_writer',
+      retryCount: 0,
+      maxRetries: 0,
+      status: 'failed',
+      input: {},
+      createdAt: Date.now() - 1000,
+      completedAt: Date.now(),
+      durationMs: 500,
+      error: '剧本拓扑校验失败',
+    });
+
+    const msg = store.appendMessage({
+      role: 'assistant',
+      content: '已批准联合制片计划。',
+      taskTitle: '纸扎铺的第七个客人',
+      metadata: {
+        masterPlan: true,
+        masterPlanStopped: true,
+        summaryStatus: 'pending',
+      },
+      planSteps: [
+        {
+          stepIndex: 0,
+          taskId: failedTaskId,
+          tool: 'planner.screenplay_writer',
+          title: '全景剧本推演',
+          phaseId: 'phase_planner',
+          phaseTitle: '阶段 1 · 剧本',
+          status: 'failed',
+          gate: 'auto',
+        },
+        ...buildTrailingPhasePlaceholders('phase_planner', 'game').map((step, idx) => ({
+          ...step,
+          stepIndex: idx + 1,
+        })),
+      ],
+    });
+
+    const projected = store.getMessages().find((m) => m.id === msg.id);
+    assert.ok(projected);
+    assert.equal(projected.taskStatus, 'failed');
+    assert.equal(projected.planSteps?.[0]?.status, 'failed');
+    assert.equal(projected.planSteps?.[1]?.status, 'cancelled');
+    assert.equal(projected.planSteps?.[2]?.status, 'cancelled');
+    assert.equal(projected.planSteps?.[3]?.status, 'cancelled');
+
+    const hydrated = hydratePlanSteps(projected.planSteps || [], Boolean(projected.metadata?.masterPlanStopped));
+    assert.equal(
+      hydrated.every((step) => isPlanStepTerminal(step.status, step.taskId)),
+      true
+    );
+
+    let capturedPrompt = '';
+    registerSummaryDelegate({
+      async runSummaryStream(params) {
+        capturedPrompt = params.message;
+        const text = '阶段 1 失败，已自动止损并取消后续阶段。';
+        store.updateMessage(params.targetMessageId, { postSummarySpeech: text });
+        params.onTextChunk(text);
+      },
+      getPostTaskPrompt: () => '',
+    });
+
+    await ensurePlanSummary(projectId, 'director', msg.id);
+    const afterSummary = store.getMessages().find((m) => m.id === msg.id);
+    assert.equal(afterSummary?.metadata?.summaryStatus, 'completed');
+    assert.match(afterSummary?.postSummarySpeech || '', /已自动止损/);
+    assert.match(capturedPrompt, /失败 1，取消 3/);
+  } finally {
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('failed masterPlan summary proposal inherits planScope and remaining planPhases', () => {
+  const projectId = `test_inherit_phases_${Date.now()}`;
+  const agent = new DirectorAgent({ projectId });
+  try {
+    const failedTaskId = `task_fail_inherit_${Date.now()}`;
+    taskStore.saveTask({
+      taskId: failedTaskId,
+      projectId,
+      toolName: 'planner.screenplay_writer',
+      retryCount: 0,
+      maxRetries: 0,
+      status: 'failed',
+      input: {},
+      createdAt: Date.now() - 1000,
+      completedAt: Date.now(),
+      durationMs: 400,
+      error: '大纲校验失败',
+    });
+
+    const msg = agent.appendMessage({
+      role: 'assistant',
+      content: '开始全流程。',
+      metadata: {
+        masterPlan: true,
+        masterPlanStopped: true,
+        summaryStatus: 'running',
+        planScope: { endPhase: 'game', endTool: 'game.assembly' },
+        planPhases: [
+          {
+            phaseId: 'phase_planner',
+            phaseTitle: '阶段 1 · 剧本',
+            tools: [{ tool: 'planner.screenplay_writer', label: '全景剧本' }],
+          },
+          {
+            phaseId: 'phase_lookdev',
+            phaseTitle: '阶段 2 · 定妆',
+            tools: [{ tool: 'film.asset_manifest', label: '资产清单' }],
+          },
+          {
+            phaseId: 'phase_game',
+            phaseTitle: '阶段 4 · 游戏总装',
+            tools: [{ tool: 'game.assembly', label: '游戏总装' }],
+          },
+        ],
+      },
+      planSteps: [
+        {
+          stepIndex: 0,
+          taskId: failedTaskId,
+          tool: 'planner.screenplay_writer',
+          title: '全景剧本',
+          phaseId: 'phase_planner',
+          phaseTitle: '阶段 1 · 剧本',
+          status: 'failed',
+          gate: 'auto',
+        },
+        ...buildTrailingPhasePlaceholders('phase_planner', 'game').map((step, idx) => ({
+          ...step,
+          stepIndex: idx + 1,
+        })),
+      ],
+    });
+
+    (agent as any).persistStreamOutcome(
+      {
+        cleanText: '阶段 1 大纲校验失败，已生成修复并续跑全流程方案。',
+        intent: {
+          action: 'propose',
+          title: '修复阶段 1 并继续后续阶段',
+          operations: [{ tool: 'planner.screenplay_writer', title: '重写剧本', params: { userPrompt: 'test' } }],
+          plannedPhases: [
+            {
+              phaseId: 'phase_planner',
+              phaseTitle: '阶段 1 · 剧本修复',
+              tools: [{ tool: 'planner.screenplay_writer', label: '全景剧本修复' }],
+            },
+          ],
+        },
+      },
+      { targetMessageId: msg.id, routeTagFields: { routedAgent: 'director' }, pendingProposalId: null }
+    );
+
+    const updated = agent.getMessages().find((m) => m.id === msg.id);
+    assert.equal(updated?.metadata?.summaryStatus, 'completed');
+    assert.equal(updated?.proposalResolved, false);
+    assert.equal(updated?.proposal?.planScope?.endPhase, 'game');
+    assert.deepEqual(
+      updated?.proposal?.planPhases?.map((p) => p.phaseId),
+      ['phase_planner', 'phase_lookdev', 'phase_game']
+    );
+  } finally {
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('masterPlan creates parent director.master_plan task, links child parentTaskId, and cascades cancel', () => {
+  const projectId = `test_parent_task_${Date.now()}`;
+  try {
+    const planTask = taskDispatcher.createPlanTask({
+      projectId,
+      title: '全流程计划',
+      totalSteps: 2,
+      input: { projectId },
+    });
+    assert.equal(planTask.toolName, 'director.master_plan');
+    assert.equal(planTask.status, 'running');
+
+    const child1 = {
+      taskId: `task_child_1_${Date.now()}`,
+      projectId,
+      toolName: 'planner.screenplay_writer',
+      parentTaskId: planTask.taskId,
+      status: 'running' as const,
+      input: { projectId },
+      createdAt: Date.now(),
+    };
+    const child2 = {
+      taskId: `task_child_2_${Date.now()}`,
+      projectId,
+      toolName: 'film.asset_manifest',
+      parentTaskId: planTask.taskId,
+      status: 'pending' as const,
+      input: { projectId },
+      createdAt: Date.now(),
+    };
+    taskStore.saveTask(child1);
+    taskStore.saveTask(child2);
+
+    const cancelled = taskDispatcher.cancel(planTask.taskId);
+    assert.equal(cancelled, true);
+    assert.equal(taskStore.getTask(planTask.taskId)?.status, 'cancelled');
+    assert.equal(taskStore.getTask(child1.taskId)?.status, 'cancelled');
+    assert.equal(taskStore.getTask(child2.taskId)?.status, 'cancelled');
+  } finally {
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('modify intent inherits operations from pendingProposal when updating planScope only', () => {
+  const projectId = `test_modify_scope_${Date.now()}`;
+  const session = new IntentTestAgent({ projectId, sessionId: 'modify_scope_test' });
+  try {
+    session.appendMessage({
+      role: 'assistant',
+      content: '全流程待审方案',
+      proposal: {
+        action: 'propose',
+        title: '互动影游 · 测试',
+        operations: [{ tool: 'test.chat_workflow', title: '步骤1', params: { value: 42 } }],
+        planScope: { endPhase: 'game' },
+      },
+    });
+    const modified = session.resolve({
+      action: 'modify',
+      title: '仅跑到分镜阶段',
+      planScope: { endPhase: 'storyboard' },
+    });
+    assert.equal(modified?.action, 'modify');
+    assert.equal(modified?.operations?.length, 1);
+    assert.equal(modified?.operations?.[0].tool, 'test.chat_workflow');
+    assert.equal(modified?.operations?.[0].params?.value, 42);
+    assert.equal(modified?.planScope?.endPhase, 'storyboard');
   } finally {
     fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
   }

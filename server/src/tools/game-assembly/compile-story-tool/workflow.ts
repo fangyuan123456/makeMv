@@ -3,6 +3,7 @@
  */
 
 import { Workflow } from '@mastra/core/workflows';
+import { z } from 'zod';
 import {
   CompileStoryInputSchema,
   compileStoryStep,
@@ -10,9 +11,10 @@ import {
 
 export function createCompileStoryWorkflow() {
   return new Workflow({
-    name: 'game-compile-story-workflow',
-    triggerSchema: CompileStoryInputSchema,
+    id: 'game-compile-story-workflow',
+    inputSchema: CompileStoryInputSchema,
+    outputSchema: z.any()
   })
-    .step(compileStoryStep)
+    .then(compileStoryStep)
     .commit();
 }

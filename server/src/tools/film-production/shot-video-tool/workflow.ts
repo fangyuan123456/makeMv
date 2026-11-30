@@ -3,6 +3,7 @@
  */
 
 import { Workflow } from '@mastra/core/workflows';
+import { z } from 'zod';
 import {
   shotVideoStep,
   ShotVideoStepInputSchema,
@@ -10,9 +11,10 @@ import {
 
 export function createShotVideoWorkflow() {
   return new Workflow({
-    name: 'shot-video-workflow',
-    triggerSchema: ShotVideoStepInputSchema,
+    id: 'shot-video-workflow',
+    inputSchema: ShotVideoStepInputSchema,
+    outputSchema: z.any()
   })
-    .step(shotVideoStep)
+    .then(shotVideoStep as any)
     .commit();
 }

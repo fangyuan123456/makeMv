@@ -5,6 +5,7 @@
 
 import { Router } from 'express';
 import { taskDispatcher, taskStore } from '../../task-engine/index.js';
+import { pauseActiveMasterPlanForProject } from '../../director/plan-orchestrator.js';
 import { sendSuccess, sendError } from '../helpers.js';
 
 export const tasksRouter = Router();
@@ -25,6 +26,7 @@ tasksRouter.post('/run', async (req, res) => {
   }
 
   try {
+    pauseActiveMasterPlanForProject(projectId);
     const task = await taskDispatcher.dispatch({
       projectId,
       toolName,
@@ -70,6 +72,10 @@ tasksRouter.post('/:taskId/cancel', (req, res) => {
  */
 tasksRouter.post('/:taskId/retry', async (req, res) => {
   try {
+    const existing = taskStore.getTask(req.params.taskId);
+    if (existing?.projectId) {
+      pauseActiveMasterPlanForProject(existing.projectId);
+    }
     const task = await taskDispatcher.retry(req.params.taskId);
     sendSuccess(res, task, '任务已重新进入执行队列');
   } catch (err: any) {

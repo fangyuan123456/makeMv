@@ -9,8 +9,8 @@ import path from 'path';
 import fs from 'fs';
 import { ProjectStore } from '../../../../../project-store/ProjectStore.js';
 import { LLMProvider } from '../../../../../llm/index.js';
+import { z } from 'zod';
 import {
-  CodegenStepInputSchema,
   CodegenStepOutputSchema,
   type CodegenStepInput,
   type CodegenStepOutput,
@@ -113,6 +113,7 @@ export async function executeCodegenStep(
         undefined;
       const tools = createCoderVfsTools(vfs, gameAssemblyDir);
       const agent = new Agent({
+        id: 'game-assembly-coder-agent',
         name: 'game-assembly-coder-agent',
         instructions: buildCoderAgentSystemPrompt({
           title: bundle.title,
@@ -137,7 +138,7 @@ export async function executeCodegenStep(
               requiredInteractionKinds: requiredKinds,
             });
 
-      const response = await agent.generate(userPrompt, {
+      const response = await agent.generateLegacy(userPrompt, {
         maxSteps: 14,
       });
       rounds = Array.isArray((response as any)?.steps)
@@ -185,11 +186,14 @@ export const codegenStep = createStep({
   id: 'codegen-step',
   description:
     '高自主三层汇编：编译 story.json + 确定性运行时底座 + Coder Agent(VFS Tools) 自主编写/修改表现层',
-  inputSchema: CodegenStepInputSchema,
+  inputSchema: z.any(),
   outputSchema: CodegenStepOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = context as any;
-    const originalInput = ctx.triggerData || ctx.inputData || ctx;
+    const initInput =
+      (typeof ctx.getInitData === 'function' ? ctx.getInitData() : undefined) || {};
+    const stepInput = ctx.inputData || {};
+    const originalInput = { ...initInput, ...stepInput };
     const projectId = originalInput?.projectId || ctx.projectId;
 
     return executeCodegenStep({

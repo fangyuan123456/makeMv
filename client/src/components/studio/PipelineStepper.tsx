@@ -115,49 +115,51 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
         </div>
       </div>
 
-      {/* 工序步进按钮组 */}
-      <div className="flex items-center space-x-1.5 sm:space-x-2.5 bg-slate-100/60 p-1 rounded-2xl border border-slate-200/60">
-        {steps.map((step, idx) => {
-          const isActive = currentStage === step.id;
-          const isLocked = step.id === 'visual' ? !canEnterVisual : step.id === 'game' ? !canEnterGame : false;
-          const lockedReason = step.id === 'visual' ? '请先完成剧本与策划，生成结构化故事拓扑' : '请先完成视听工坊中所有剧情片段的镜头视频';
-          return (
-            <React.Fragment key={step.id}>
-              {idx > 0 && <span className="text-slate-300 text-[10px] select-none">→</span>}
-              <button
-                disabled={isLocked}
-                title={isLocked ? lockedReason : step.desc}
-                onClick={() => onSelectStage(step.id)}
-                className={`flex items-center space-x-2.5 px-3.5 py-1.5 rounded-xl text-xs transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
-                  isActive
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/90 ring-1 ring-black/5'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 border border-transparent'
-                }`}
-              >
-                <span
-                  className={`w-5 h-5 rounded-full flex items-center justify-center font-mono text-[10px] transition-all ${
+      {/* 工序步进按钮组：仅当解锁两个及以上阶段时显示 */}
+      {(canEnterVisual || canEnterGame) && (
+        <div className="flex items-center space-x-1.5 sm:space-x-2.5 bg-slate-100/60 p-1 rounded-2xl border border-slate-200/60">
+          {steps.map((step, idx) => {
+            const isActive = currentStage === step.id;
+            const isLocked = step.id === 'visual' ? !canEnterVisual : step.id === 'game' ? !canEnterGame : false;
+            const lockedReason = step.id === 'visual' ? '请先完成剧本与策划，生成结构化故事拓扑' : '请先完成视听工坊中所有剧情片段的镜头视频';
+            return (
+              <React.Fragment key={step.id}>
+                {idx > 0 && <span className="text-slate-300 text-[10px] select-none">→</span>}
+                <button
+                  disabled={isLocked}
+                  title={isLocked ? lockedReason : step.desc}
+                  onClick={() => onSelectStage(step.id)}
+                  className={`flex items-center space-x-2.5 px-3.5 py-1.5 rounded-xl text-xs transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
                     isActive
-                      ? 'bg-indigo-600 text-white font-black shadow-2xs ring-2 ring-indigo-200'
-                      : step.isReady
-                      ? 'bg-emerald-50 text-emerald-700 font-bold border border-emerald-300'
-                      : 'bg-slate-200/90 text-slate-500 font-medium'
+                      ? 'bg-white text-slate-900 shadow-xs border border-slate-200/90 ring-1 ring-black/5'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 border border-transparent'
                   }`}
                 >
-                  {step.isReady && !isActive ? '✓' : step.number}
-                </span>
-                <div className="text-left hidden md:block">
-                  <div className={`font-bold leading-none ${isActive ? 'text-indigo-950' : 'text-slate-700'}`}>
-                    {step.title}
+                  <span
+                    className={`w-5 h-5 rounded-full flex items-center justify-center font-mono text-[10px] transition-all ${
+                      isActive
+                        ? 'bg-indigo-600 text-white font-black shadow-2xs ring-2 ring-indigo-200'
+                        : step.isReady
+                        ? 'bg-emerald-50 text-emerald-700 font-bold border border-emerald-300'
+                        : 'bg-slate-200/90 text-slate-500 font-medium'
+                    }`}
+                  >
+                    {step.isReady && !isActive ? '✓' : step.number}
+                  </span>
+                  <div className="text-left hidden md:block">
+                    <div className={`font-bold leading-none ${isActive ? 'text-indigo-950' : 'text-slate-700'}`}>
+                      {step.title}
+                    </div>
+                    <div className={`text-[9.5px] leading-tight mt-0.5 ${isActive ? 'text-indigo-600 font-medium' : 'text-slate-400'}`}>
+                      {step.desc}
+                    </div>
                   </div>
-                  <div className={`text-[9.5px] leading-tight mt-0.5 ${isActive ? 'text-indigo-600 font-medium' : 'text-slate-400'}`}>
-                    {step.desc}
-                  </div>
-                </div>
-              </button>
-            </React.Fragment>
-          );
-        })}
-      </div>
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </div>
+      )}
     </nav>
   );
 };

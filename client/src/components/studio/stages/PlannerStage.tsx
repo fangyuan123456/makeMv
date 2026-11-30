@@ -16,7 +16,6 @@ import type {
   PrdInteractionNode,
   PrdEndingNode,
 } from '../../../types/index.js';
-import { PlannerChat } from '../chat/PlannerChat.js';
 import { PlannerTopologyDiagram } from './planner/PlannerTopologyDiagram.js';
 import { ScreenplayReviewActionButton } from './planner/ScreenplayReviewActionButton.js';
 import { useReportFocus } from '../../../hooks/StudioFocusContext.js';
@@ -341,18 +340,9 @@ export const PlannerStage: React.FC<PlannerStageProps> = ({
   };
 
   return (
-    <div className="h-full flex flex-col lg:flex-row gap-6 p-6 overflow-hidden">
-      {/* 左侧：故事总监专属 Copilot 座舱 */}
-      <div className="w-full lg:w-5/12 flex flex-col h-full flex-shrink-0">
-        <PlannerChat
-          projectId={projectId}
-          tasks={tasks}
-          onRefreshProject={onRefreshProject}
-        />
-      </div>
-
-      {/* 右侧：PRD / Story 双顶级页签工坊 */}
-      <div className="flex-1 w-full lg:w-7/12 flex flex-col h-full overflow-hidden">
+    <div className="h-full flex flex-col p-6 overflow-hidden">
+      {/* PRD / Story 双顶级页签工坊（全幅主内容区，右侧由 GlobalDirectorChat 常驻协同） */}
+      <div className="flex-1 w-full flex flex-col h-full overflow-hidden">
         <div className="bg-white border border-slate-200/90 rounded-2xl p-6 shadow-sm flex flex-col h-full overflow-hidden">
           {/* 顶栏：顶级切页器与右侧操作 (强制 flex-nowrap 单行不折行) */}
           <div className="flex items-center justify-between gap-2 mb-3 pb-3 border-b border-slate-100 flex-nowrap flex-shrink-0 min-w-0 overflow-x-auto no-scrollbar">

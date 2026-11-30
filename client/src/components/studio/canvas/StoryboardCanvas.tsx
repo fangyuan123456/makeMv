@@ -208,7 +208,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const dragStartRef = useRef({ mouseX: 0, mouseY: 0, nodeX: 0, nodeY: 0 });
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const autoPlanKeyRef = useRef<string | null>(null);
 
   const { clip: resolvedClip, shots: resolvedClipShots } = useMemo(
     () => resolveClipStoryboard(projectData, clipId),
@@ -224,21 +223,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     return !targetClipId || targetClipId === clipId;
   });
   const isPlanningStoryboard = Boolean(activePlanningTask);
-
-  // 首次进入尚未拆解分镜的单幕画布时，自动触发本幕工业级分镜摄制单规划
-  useEffect(() => {
-    if (!projectId || !clipId || !projectData) return;
-    const key = `${projectId}:${clipId}`;
-    if (resolvedClipShots.length > 0 || isPlanningStoryboard || autoPlanKeyRef.current === key) return;
-    autoPlanKeyRef.current = key;
-    console.log(`[StoryboardCanvas] 首次进入分幕 [${clipId}]，自动规划本幕工业级分镜摄制台本...`);
-    onRunTool('film.shooting_script', {
-      clipId,
-      __idempotencyKey: `storyboard:auto-plan:${projectId}:${clipId}`,
-    })
-      .then(() => onRefreshProject?.())
-      .catch((err) => console.warn(`[StoryboardCanvas] 自动规划分幕 [${clipId}] 分镜失败:`, err));
-  }, [projectId, clipId, projectData, resolvedClipShots.length, isPlanningStoryboard, onRunTool, onRefreshProject]);
 
   const scopeCanvasToClip = useCallback((data: StoryboardCanvasData): StoryboardCanvasData => {
     if (!clipId) return data;
@@ -870,44 +854,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
   const nodesList = Object.values(decoratedNodesMap);
   const selectedCanvasNode = selectedNodeId ? decoratedNodesMap[selectedNodeId] : null;
-  const triggeredMotionShotsRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    triggeredMotionShotsRef.current.clear();
-  }, [clipId]);
-
-  // 解锁即自动触发视频动态提示词提取（涵盖：刚进画布已解锁镜头、台本生成完成、上一镜完成解锁下一镜）
-  useEffect(() => {
-    if (!canvasData?.nodes || !clipId || isLoading) return;
-    for (const node of nodesList) {
-      if (node.type === 'lookdev_root') continue;
-      if (node.isUnlocked === false) continue;
-      if (!node.shotId) continue;
-      if (node.videoPrompt && node.videoPrompt.trim().length > 0) continue;
-
-      const dedupeKey = `${clipId}:${node.shotId}`;
-      if (triggeredMotionShotsRef.current.has(dedupeKey)) continue;
-
-      const alreadyRunning = tasks.some(
-        (t) =>
-          (t.status === 'running' || t.status === 'pending') &&
-          (t.toolName === 'film.shot_motion_prompt' || t.toolName === 'film.shot_prompt') &&
-          t.input?.shotId === node.shotId
-      );
-      if (alreadyRunning) {
-        triggeredMotionShotsRef.current.add(dedupeKey);
-        continue;
-      }
-
-      triggeredMotionShotsRef.current.add(dedupeKey);
-      void onRunTool('film.shot_motion_prompt', {
-        clipId: node.clipId || clipId,
-        shotId: node.shotId,
-      }).catch((err) => {
-        console.warn(`[StoryboardCanvas] 自动触发镜头 [${node.shotId}] 动态提示词推演失败:`, err);
-      });
-    }
-  }, [canvasData, nodesList, clipId, isLoading, tasks, onRunTool]);
 
   // 上报分镜画布自身焦点（必须位于所有条件 return 之前，严格遵守 React Hooks 顺序）
   const canvasFocus = useMemo(

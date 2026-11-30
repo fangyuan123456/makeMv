@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Agent } from '@mastra/core/agent';
 import { MockLanguageModelV1, simulateReadableStream } from 'ai/test';
-import { createIntentTools } from '../dist/agents/runtime/intent-tool.js';
-import { streamAgentWithCompat } from '../dist/mastra-compat/streamAgent.js';
+import { createIntentTools } from '../dist/director/intent.js';
+import { streamAgentWithCompat } from '../dist/llm/compat/streamAgent.js';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { LLMProvider } from '../dist/llm/provider.js';
 import { compileVisualEditPrompt } from '../dist/tools/film-production/visual-edit-prompt.js';
@@ -14,8 +14,8 @@ test('intent tool exposes standard proposal schema to the model gateway', () => 
   assert.equal(jsonSchema.type, 'object');
   assert.ok(jsonSchema.properties?.action);
   assert.ok(jsonSchema.properties?.reply);
-  assert.ok(jsonSchema.properties?.tool);
-  assert.ok(jsonSchema.properties?.params);
+  assert.ok(jsonSchema.properties?.operations);
+  assert.ok(jsonSchema.properties?.planScope);
 });
 
 test('Mastra Agent streams a reply through its intent tool', async () => {
@@ -35,13 +35,14 @@ test('Mastra Agent streams a reply through its intent tool', async () => {
     }),
   });
   const agent = new Agent({
+    id: 'intent-stream-test',
     name: 'intent-stream-test',
     instructions: 'Reply through the intent tool.',
     model,
     tools: createIntentTools([{ toolName: 'test.tool', title: 'Test', description: 'Test', schema: {} }], false, false),
   });
 
-  const result = streamAgentWithCompat(agent, [{ role: 'user', content: 'hi' }], {
+  const result = await streamAgentWithCompat(agent, [{ role: 'user', content: 'hi' }], {
     maxSteps: 1,
     toolChoice: 'required',
     experimentalToolCallStreaming: true,

@@ -18,7 +18,6 @@ import {
   EntitySpecInputSchema,
   EntitySpecOutputSchema,
   type EntitySpecInput,
-  type EntitySpecOutput,
 } from './schema.js';
 import { buildEntitySpecPrompt } from './prompt.js';
 
@@ -27,9 +26,9 @@ export const entitySpecStep = createStep({
   description: '只针对单个角色、场景或道具执行从0到1深度视觉规格推演，与其他实体绝对物理隔离',
   inputSchema: EntitySpecInputSchema,
   outputSchema: EntitySpecOutputSchema,
-  execute: async ({ context }) => {
+  execute: async (context: any) => {
     const ctx = (context as any) || {};
-    const input = (ctx.triggerData || ctx.inputData || ctx || {}) as EntitySpecInput;
+    const input = (ctx.inputData || ctx || {}) as EntitySpecInput;
     const store = ProjectStore.getInstance();
     const abortSignal = (input as any)?.abortSignal || (input as any)?._context?.abortSignal;
 
@@ -68,6 +67,7 @@ export const entitySpecStep = createStep({
     }
 
     const agent = new Agent({
+      id: 'entity-spec-designer',
       name: 'entity-spec-designer',
       instructions: '你是资深电影概念造型与置景设计师。聚焦单个实体，根据剧本世界观输出最顶级的视觉造型设定。',
       model: LLMProvider.getModel(),

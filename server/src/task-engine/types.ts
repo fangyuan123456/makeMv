@@ -37,6 +37,7 @@ export interface TaskRecord<TInput = any, TOutput = any> {
   taskId: string;
   projectId: string;
   toolName: string;
+  parentTaskId?: string;
   idempotencyKey?: string;
   replacesTaskId?: string;
   recovery?: 'restart';
@@ -60,6 +61,7 @@ export interface TaskEventPayload {
   taskId: string;
   projectId: string;
   toolName: string;
+  parentTaskId?: string;
   status: TaskStatus;
   input?: any;
   progress?: TaskProgress;

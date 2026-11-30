@@ -14,9 +14,9 @@ import fs from 'fs';
 import path from 'path';
 import { config } from '../utils/config.js';
 import { atomicWriteJsonSync, safeReadJsonSync } from '../utils/atomicFile.js';
-import { ARTIFACT_PATHS, getProjectDir, readArtifactFile } from './artifact-fs.js';
-import { projectLockManager } from '../workflow-engine/concurrency.js';
-import type { ProjectChatMessage, ProjectData, ProjectMetadata } from './types.js';
+import { getProjectDir } from './artifact-fs.js';
+import { projectLockManager } from '../utils/concurrency.js';
+import type { ProjectData, ProjectMetadata } from './types.js';
 import {
   createEmptyStudioTaskRegistry,
   mountStudioTaskSlot,

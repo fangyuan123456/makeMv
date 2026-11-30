@@ -4,7 +4,7 @@
  * 遵循极简与单一事实来源准则：新错误直接覆盖替换老错误，保持轻量与高信噪比
  */
 
-import type { TaskFailureRecord, TaskRecord } from './types.js';
+import type { TaskRecord } from './types.js';
 
 /**
  * 记录失败至任务实体（最新错误直接替换老错误）
