@@ -62,7 +62,7 @@ function buildTopologySummary(storySource: any): string {
   return lines.join('\n');
 }
 
-export function evaluatePlannerPhase(projectId: string): {
+function evaluatePlannerPhase(projectId: string): {
   phase: PlannerPhase;
   hasScreenplay: boolean;
   screenplaySummary: string;

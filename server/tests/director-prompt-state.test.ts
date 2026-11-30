@@ -6,6 +6,9 @@ import { z } from 'zod';
 import { MockLanguageModelV1, simulateReadableStream } from 'ai/test';
 import { DirectorAgent } from '../src/director/director.js';
 import { createIntentTools } from '../src/director/intent.js';
+import { resolveTargetClipIds } from '../src/director/plan-orchestrator.js';
+import { buildTrailingPhasePlaceholders } from '../src/director/pipeline-catalog.js';
+import { resolvePlanStopTool } from '../src/director/session-store.js';
 import { LLMProvider } from '../src/llm/provider.js';
 import { getProjectDir } from '../src/project-store/artifact-fs.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
@@ -43,20 +46,79 @@ test('clarification can invalidate the old proposal while ordinary discussion pr
   } finally { f.cleanup(); }
 });
 
-test('failed replacement invalidates the old card; invalidation cannot accompany approval', () => {
+test('failed replacement keeps the old card; invalidation cannot accompany approval', () => {
   const f = fixture();
   try {
     assert.throws(() => f.session.resolve({ action: 'approve', invalidatePendingProposal: true }), /不能同时批准/);
     assert.equal(f.session.getMessages()[0].proposalResolved, false);
     assert.throws(() => f.session.resolve({ action: 'propose', tool: 'test.tool', params: {} }), /参数不完整/);
-    assert.throws(() => f.session.approveProposal(f.pending.id), /失效/);
+    // 解析失败时没有新方案顶上：旧卡必须还看得到、确认得了，不能让创作者面对“卡没了、也没跑”
+    assert.equal(f.session.getMessages()[0].proposalResolved, false);
+    assert.equal(f.session.approveProposal(f.pending.id).intent?.action, 'approve');
   } finally { f.cleanup(); }
+});
+
+test('scope is normalized: stopAfter folds into a stop tool, and narrowing drops the inherited stop tool', () => {
+  const f = fixture();
+  try {
+    f.session.updateMessage(f.pending.id, {
+      proposal: {
+        action: 'propose', title: '测试任务', tool: 'test.tool', params: { value: 1 },
+        operations: [{ tool: 'test.tool', title: '测试任务', params: { value: 1 } }],
+        planScope: { endPhase: 'game', endTool: 'game.assembly' },
+        planPhases: [{ phaseId: 'phase_planner', phaseTitle: '阶段 1', tools: [] }],
+      },
+    });
+    // 原样放行：范围与阶段骨架都继承待审方案
+    assert.deepEqual(f.session.resolve({ action: 'approve' }).planScope, { endPhase: 'game', endTool: 'game.assembly' });
+    assert.equal(f.session.resolve({ action: 'approve' }).planPhases?.length, 1);
+
+    // 放行时缩到某个阶段：旧的停点工序不能残留，阶段骨架交给编排器重算
+    const narrowed = f.session.resolve({ action: 'approve', planScope: { endPhase: 'lookdev' } });
+    assert.deepEqual(narrowed.planScope, { endPhase: 'lookdev' });
+    assert.equal(narrowed.planPhases, undefined);
+
+    // stopAfter 折算为 endTool + endPhase
+    assert.deepEqual(f.session.resolve({ action: 'approve', planScope: { stopAfter: 'test.tool' } }).planScope, {
+      endTool: 'test.tool', endPhase: 'game',
+    });
+    assert.throws(() => f.session.resolve({ action: 'approve', planScope: { stopAfter: 'film.lookdev' } }), /不支持工序/);
+  } finally { f.cleanup(); }
+});
+
+test('vertical scope is kept as act ordinals until the screenplay exists', () => {
+  const f = fixture();
+  try {
+    const proposed = f.session.resolve({
+      action: 'propose', title: '第一幕试做', operations: [{ tool: 'test.tool', title: '任务', params: { value: 2 } }],
+      planScope: { targetActs: [1, 3], stopAfter: 'test.tool' },
+    });
+    assert.deepEqual(proposed.planScope, { endTool: 'test.tool', endPhase: 'game', targetActs: [1, 3] });
+
+    ProjectStore.getInstance().setArtifact(f.projectId, 'screenplay_json', {
+      clips: [{ id: 'c1' }, { id: 'c1.1' }, { id: 'c2' }],
+    });
+    assert.deepEqual(resolveTargetClipIds(f.projectId, proposed.planScope), ['c1', 'c2']);
+    assert.equal(resolveTargetClipIds(f.projectId, { targetClipIds: ['c1.1'], targetActs: [2] })?.join(), 'c1.1');
+    assert.equal(resolveTargetClipIds(f.projectId, { endPhase: 'game' }), undefined);
+  } finally { f.cleanup(); }
+});
+
+test('a phase-level scope stops at the last tool of that phase', () => {
+  assert.equal(resolvePlanStopTool({ endPhase: 'lookdev' }), 'film.lookdev');
+  assert.equal(resolvePlanStopTool({ endPhase: 'lookdev', endTool: 'film.entity_spec' }), 'film.entity_spec');
+  assert.equal(resolvePlanStopTool({}), undefined);
+  assert.deepEqual(buildTrailingPhasePlaceholders('phase_planner', 'lookdev').map((p) => p.phaseId), ['phase_lookdev']);
 });
 
 test('invalidation is exposed only for user turns with a pending proposal', () => {
   const schema = createIntentTools(specs, false, true)!.emit_director_intent.inputSchema;
   assert.equal(schema.safeParse({ action: 'chat_only', reply: '请澄清', invalidatePendingProposal: true }).success, true);
   assert.equal(schema.safeParse({ action: 'approve', reply: '执行', invalidatePendingProposal: true }).success, false);
+  // 放行可以带范围缩范围；工序不在编目里直接判非法
+  assert.equal(schema.safeParse({ action: 'approve', reply: '先出剧本', planScope: { stopAfter: 'test.tool', targetActs: [1] } }).success, true);
+  assert.equal(schema.safeParse({ action: 'approve', reply: '执行', planScope: { stopAfter: 'film.lookdev' } }).success, false);
+  assert.equal(schema.safeParse({ action: 'approve', reply: '执行', operations: [{ tool: 'test.tool', title: 'x', params: {} }] }).success, false);
   const systemSchema = createIntentTools(specs, true, true)!.emit_director_intent.inputSchema;
   assert.equal(systemSchema.parse({ action: 'chat_only', reply: '复盘', invalidatePendingProposal: true }).invalidatePendingProposal, undefined);
 });
@@ -80,7 +142,11 @@ for (const repaired of [false, true]) test(`failed tool intent corrects executio
     assert.doesNotMatch(result.cleanText, /已确认，立即执行/);
     assert.match(chunks.join(''), /更正：本轮操作未启动/);
     assert.equal(f.session.getMessages().at(-1)?.content, result.cleanText);
-    assert.throws(() => f.session.approveProposal(f.pending.id), /失效/);
+    // 失败原因要告诉创作者，旧卡保持可确认（自愈成功时走自愈话术，不带失败原因）
+    if (!repaired) assert.match(result.cleanText, /缺少明确的目标工具/);
+    if (!repaired) assert.match(result.cleanText, /原方案卡片仍在待审/);
+    assert.equal(f.session.getMessages().find((m: any) => m.id === f.pending.id)?.proposalResolved, false);
+    assert.equal(f.session.approveProposal(f.pending.id).intent?.action, 'approve');
   } finally { LLMProvider.reset(); f.cleanup(); }
 });
 

@@ -1,6 +1,6 @@
 import { taskStore } from '../task-engine/index.js';
 import type { TaskRecord } from '../task-engine/types.js';
-import { AgentSessionStore, computePlanAggregate } from './session-store.js';
+import { AgentSessionStore, computePlanAggregate, resolvePlanStopTool } from './session-store.js';
 import type {
   AgentFocusContext,
   ConversationMessage,
@@ -127,6 +127,8 @@ export function buildPostPlanPrompt(
   steps: PlanSummaryStepInput[],
   options?: {
     paused?: boolean;
+    /** 原计划的停点工序；缺省时退回用阶段名描述 */
+    stopAfter?: string;
     endPhase?: string;
     remainingPhaseTitles?: string[];
   }
@@ -156,7 +158,7 @@ ${lines.join('\n')}
 
   const continuationHint =
     failed.length > 0 && (options?.endPhase || (options?.remainingPhaseTitles && options.remainingPhaseTitles.length > 0))
-      ? `\n【续跑范围要求】：原计划目标终点为 ${options.endPhase || '后续阶段'}（后续阶段：${(options.remainingPhaseTitles || []).join(' → ') || '原计划剩余阶段'}）。本次提出的修复提案必须包含「报错修复步骤 + 上述原计划后续所有阶段」，并保留 planScope(endPhase: "${options.endPhase || 'game'}")，不要只提单步修复而丢掉后续阶段！`
+      ? `\n【续跑范围要求】：原计划停在工序 ${options.stopAfter || options.endPhase || '后续阶段'}（后续阶段：${(options.remainingPhaseTitles || []).join(' → ') || '原计划剩余阶段'}）。本次提出的修复提案必须包含「报错修复步骤 + 上述原计划后续所有阶段」，并在 planScope.stopAfter 填 "${options.stopAfter || options.endPhase || 'game'}"，不要只提单步修复而丢掉后续阶段！`
       : '';
 
   const actionRule =
@@ -421,6 +423,7 @@ export async function ensurePlanSummary(
         hydratedSteps,
         {
           paused: Boolean(message.metadata?.masterPlanPaused),
+          stopAfter: resolvePlanStopTool(message.metadata?.planScope),
           endPhase: message.metadata?.planScope?.endPhase,
           remainingPhaseTitles,
         }

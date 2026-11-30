@@ -92,6 +92,7 @@ export function inspectSessionState(options: InspectSessionStateOptions): string
         const summaryObj =
           Array.isArray(pendingProposal.operations) && pendingProposal.operations.length > 0
             ? {
+                planScope: pendingProposal.planScope,
                 operations: pendingProposal.operations.map((op: any) => ({
                   tool: op.tool,
                   title: op.title,
@@ -99,9 +100,10 @@ export function inspectSessionState(options: InspectSessionStateOptions): string
                 })),
               }
             : { tool: pendingProposal.tool, params: pendingProposal.params };
+        // 快照要完整给到模型：创作者说“先只跑到 X”时，模型得看到原方案跑到哪才改得对
         const serialized = JSON.stringify(summaryObj);
-        const snippet = serialized.length > 500 ? `${serialized.slice(0, 500)}...` : serialized;
-        return `挂起待审【${title}】（创作者若发“同意/确认/开跑/好的”等纯肯定口令，必须且唯一调用 action: "approve" 授权开跑，严禁重复出卡） | 参数快照: ${snippet}`;
+        const snippet = serialized.length > 2000 ? `${serialized.slice(0, 2000)}...` : serialized;
+        return `挂起待审【${title}】（创作者若发“同意/确认/开跑/好的”等纯肯定口令，必须且唯一调用 action: "approve" 授权开跑，严禁重复出卡；若同意执行但要缩小范围，用 action: "approve" 并在 planScope 里写明新范围） | 参数快照: ${snippet}`;
       })()
     : '无';
 

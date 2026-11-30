@@ -6,6 +6,7 @@
 import { taskDispatcher, taskStore, partitionPlanWaves } from '../task-engine/index.js';
 import type { TaskRecord } from '../task-engine/types.js';
 import { computeProjectStaleMap } from '../project-store/freshness.js';
+import { ProjectStore } from '../project-store/ProjectStore.js';
 import { expandLookdevPhaseSteps } from './domains/lookdev.js';
 import {
   expandStoryboardPhaseSteps,
@@ -15,10 +16,16 @@ import {
 } from './domains/storyboard.js';
 import { expandGameAssemblyPhaseSteps } from './domains/game-assembly.js';
 import {
+  buildTrailingPhasePlaceholders,
+  findStageByTool,
+  stageIndexOfPhase,
+} from './pipeline-catalog.js';
+import {
   AgentSessionStore,
   buildPlanPhasesPreview,
   buildPlanStepDescriptor,
   computePlanAggregate,
+  resolvePlanStopTool,
 } from './session-store.js';
 import {
   ensurePlanSummary,
@@ -29,7 +36,6 @@ import {
 import type {
   ConversationMessage,
   ParsedIntentResult,
-  PlanEndPhase,
   PlanScope,
   PlanStepRecord,
   SessionActionIntent,
@@ -39,6 +45,16 @@ const masterPlanAdvancing = new Set<string>();
 
 function isPlaceholderTaskId(taskId?: string): boolean {
   return Boolean(taskId && taskId.startsWith('pending_phase_'));
+}
+
+/** 范围里的幕序号在剧本落盘后才对应得到具体幕，这里做延迟解析；显式幕 id 优先 */
+export function resolveTargetClipIds(projectId: string, scope?: PlanScope): string[] | undefined {
+  if (scope?.targetClipIds && scope.targetClipIds.length > 0) return scope.targetClipIds;
+  if (!scope?.targetActs || scope.targetActs.length === 0) return undefined;
+  const allClips: Array<{ id: string }> =
+    ProjectStore.getInstance().getProject(projectId)?.artifacts?.screenplay_json?.clips || [];
+  const wanted = new Set(scope.targetActs);
+  return allClips.filter((_clip, idx) => wanted.has(idx + 1)).map((clip) => clip.id);
 }
 
 function resolveSessionForMessage(
@@ -51,59 +67,57 @@ function resolveSessionForMessage(
   return { session: store, message };
 }
 
-const PHASE_ORDER = ['phase_planner', 'phase_lookdev', 'phase_storyboard', 'phase_game'] as const;
+/** 流水线阶段顺序、占位步骤统一由 pipeline-catalog 提供，这里保留出口供既有调用方与测试使用 */
+export { buildTrailingPhasePlaceholders };
 
-const END_PHASE_TO_ID: Record<PlanEndPhase, (typeof PHASE_ORDER)[number]> = {
-  planner: 'phase_planner',
-  lookdev: 'phase_lookdev',
-  storyboard: 'phase_storyboard',
-  game: 'phase_game',
-};
+/** 本阶段要展开到的最后一道工序：计划停在本阶段内部时，停点之后的工序不派发 */
+function stageExpansionStopTool(planScope: PlanScope, stagePhaseId: string): string | undefined {
+  const stopTool = resolvePlanStopTool(planScope);
+  return stopTool && findStageByTool(stopTool).phaseId === stagePhaseId ? stopTool : undefined;
+}
 
-const PHASE_PLACEHOLDER_SPECS: Array<Omit<PlanStepRecord, 'stepIndex' | 'status' | 'gate'>> = [
-  {
-    taskId: 'pending_phase_lookdev_manifest',
-    tool: 'film.asset_manifest',
-    title: '全剧资产清单提炼',
-    phaseId: 'phase_lookdev',
-    phaseTitle: '阶段 2 · 视觉定妆工坊',
-    artifactRef: { tab: 'visual', label: '查看资产清单' },
-  },
-  {
-    taskId: 'pending_phase_storyboard_script',
-    tool: 'film.shooting_script',
-    title: '分幕摄制台本与分镜',
-    phaseId: 'phase_storyboard',
-    phaseTitle: '阶段 3 · 分幕摄制与分镜',
-    artifactRef: { tab: 'visual', label: '查看分幕台本', targetKind: 'clip' },
-  },
-  {
-    taskId: 'pending_phase_game_assembly',
-    tool: 'game.assembly',
-    title: '互动游戏 PRD 与总装',
-    phaseId: 'phase_game',
-    phaseTitle: '阶段 4 · 互动游戏总装',
-    artifactRef: { tab: 'game', label: '试玩互动成片', targetKind: 'game' },
-  },
-];
+/**
+ * 计划到达停点后的收尾：停点之后的占位步骤与阶段骨架不属于本次范围，从计划里摘掉，
+ * 让计划以「全部完成」收官（占位步骤的取消状态无法落盘，留着会被重新投影成待执行）。
+ */
+function finalizePlanAtStop(
+  projectId: string,
+  sessionId: string,
+  messageId: string,
+  stopTool: string
+): boolean {
+  const { session, message } = resolveSessionForMessage(projectId, sessionId, messageId);
+  if (!message || !Array.isArray(message.planSteps)) return false;
+  const stillActive = message.planSteps.some(
+    (s) =>
+      s.status === 'running' ||
+      s.status === 'failed' ||
+      (s.status === 'pending' && !isPlaceholderTaskId(s.taskId))
+  );
+  if (stillActive) return false;
 
-export function buildTrailingPhasePlaceholders(
-  afterPhaseId: string,
-  endPhase: PlanEndPhase = 'game'
-): PlanStepRecord[] {
-  const idx = PHASE_ORDER.indexOf(afterPhaseId as any);
-  const maxIdx = PHASE_ORDER.indexOf(END_PHASE_TO_ID[endPhase] || 'phase_game');
-  return PHASE_PLACEHOLDER_SPECS
-    .filter((spec) => {
-      const phaseIdx = PHASE_ORDER.indexOf(spec.phaseId as any);
-      return idx < phaseIdx && phaseIdx <= maxIdx;
-    })
-    .map((spec) => ({
-      ...spec,
-      stepIndex: 0,
-      status: 'pending' as const,
-      gate: 'auto' as const,
-    }));
+  const stopStage = findStageByTool(stopTool);
+  const stopIdx = stageIndexOfPhase(stopStage.phaseId);
+  const stopToolIdx = stopStage.tools.findIndex((tool) => tool.tool === stopTool);
+  const next = message.planSteps.filter(
+    (step) => !isPlaceholderTaskId(step.taskId) || stageIndexOfPhase(step.phaseId) <= stopIdx
+  );
+  const planPhases = (Array.isArray(message.metadata?.planPhases) ? message.metadata.planPhases : [])
+    .filter((phase: any) => stageIndexOfPhase(phase?.phaseId) <= stopIdx)
+    .map((phase: any) =>
+      phase?.phaseId === stopStage.phaseId && stopToolIdx >= 0
+        ? { ...phase, tools: (phase.tools || []).slice(0, stopToolIdx + 1) }
+        : phase
+    );
+  const reindexed = reindexSteps(next);
+  const aggregate = computePlanAggregate(reindexed);
+  session.updateMessage(message.id, {
+    planSteps: reindexed,
+    ...aggregate,
+    ...(planPhases.length > 0 ? { metadata: { ...message.metadata, planPhases } } : {}),
+  });
+  if (message.taskId) taskDispatcher.syncPlanTaskAggregate(message.taskId, aggregate);
+  return true;
 }
 
 export interface IntentDispatchSession {
@@ -207,10 +221,10 @@ export async function dispatchApprovedIntent(
       const effectiveScope: PlanScope | undefined =
         intent.planScope || (prevPausedMaster?.metadata?.planScope as PlanScope | undefined);
       const targetPhaseId = newSteps[newSteps.length - 1]?.phaseId || 'phase_planner';
-      const targetPhaseIdx = PHASE_ORDER.indexOf(targetPhaseId as any);
+      const targetPhaseIdx = stageIndexOfPhase(targetPhaseId);
       const preservedSteps = prevPausedMaster?.planSteps
         ? hydratePlanSteps(prevPausedMaster.planSteps).filter((s) => {
-            const idx = PHASE_ORDER.indexOf((s.phaseId || '') as any);
+            const idx = stageIndexOfPhase(s.phaseId);
             return idx >= 0 && idx < targetPhaseIdx && s.status === 'completed';
           })
         : [];
@@ -439,13 +453,14 @@ async function advanceMasterPlanIfNeeded(
     };
 
     const planScope = (message.metadata?.planScope || {}) as PlanScope;
-    const endTool = planScope.endTool;
     const staleMap = planScope.onlyStale ? computeProjectStaleMap(projectId) : null;
 
-    if (endTool) {
-      const endToolSteps = steps.filter((s) => !isPlaceholderTaskId(s.taskId) && s.tool === endTool);
-      if (endToolSteps.length > 0 && endToolSteps.every((s) => s.status === 'completed')) {
-        return false;
+    // 停点：显式工序或阶段末尾工序的全部实例完成后，计划在此收官，不再向后推进
+    const stopTool = resolvePlanStopTool(planScope);
+    if (stopTool) {
+      const stopSteps = steps.filter((s) => !isPlaceholderTaskId(s.taskId) && s.tool === stopTool);
+      if (stopSteps.length > 0 && stopSteps.every((s) => s.status === 'completed')) {
+        return finalizePlanAtStop(projectId, sessionId, messageId, stopTool) ? false : true;
       }
     }
 
@@ -489,6 +504,7 @@ async function advanceMasterPlanIfNeeded(
         parentTaskId,
         onlyStale: planScope.onlyStale,
         staleMap,
+        stopAfter: stageExpansionStopTool(planScope, 'phase_lookdev'),
       });
       if (expandedSteps.length > 0) {
         const next = [
@@ -508,10 +524,12 @@ async function advanceMasterPlanIfNeeded(
     if (lookdevAllDone) {
       const targetClips = getTargetStoryboardClipIds({
         projectId,
-        targetClipIds: planScope.targetClipIds,
+        targetClipIds: resolveTargetClipIds(projectId, planScope),
         onlyStale: planScope.onlyStale,
         staleMap,
       });
+      // 计划停在「分幕台本」：各目标幕的台本出齐即停，不展开镜头视频
+      const stopAtShootingScript = stageExpansionStopTool(planScope, 'phase_storyboard') === 'film.shooting_script';
 
       if (storyboardPlaceholderIdx >= 0 && targetClips.length === 0) {
         // 无分幕时直接标记跳过进入阶段 4
@@ -527,6 +545,7 @@ async function advanceMasterPlanIfNeeded(
         //     - 若该幕所有已展开镜头均已终态（completed/failed/cancelled），找到下一个未展开的镜头展开它
         for (let i = 0; i < steps.length; i++) {
           const s = steps[i];
+          if (stopAtShootingScript) break;
           if (s.tool !== 'film.shooting_script' || s.status !== 'completed') continue;
           const clipId = getStepClipId(s);
           if (!clipId) continue;
@@ -664,6 +683,7 @@ async function advanceMasterPlanIfNeeded(
         sessionId,
         messageId: message.id,
         parentTaskId,
+        stopAfter: stageExpansionStopTool(planScope, 'phase_game'),
       });
       const next = [
         ...latestSteps.slice(0, gamePlaceholderIdx),

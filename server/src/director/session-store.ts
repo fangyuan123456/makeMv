@@ -3,67 +3,25 @@ import path from 'node:path';
 import { getProjectDir } from '../project-store/artifact-fs.js';
 import { atomicWriteJsonSync, safeReadJsonSync } from '../utils/atomicFile.js';
 import { taskStore } from '../task-engine/task-store.js';
+import { buildPlanPhasesPreview, findStageByTool, lastToolOfPhase } from './pipeline-catalog.js';
 import type {
   ConversationMessage,
   PlanEndPhase,
-  PlanPhasePreview,
   PlanStepArtifactRef,
   PlanStepRecord,
   RoutedAgentRole,
 } from './types.js';
 
-export const PHASE_PREVIEW_CATALOG: PlanPhasePreview[] = [
-  {
-    phaseId: 'phase_planner',
-    phaseTitle: '阶段 1 · 互动全景剧本与拓扑',
-    tools: [
-      { tool: 'planner.screenplay_writer', label: '全景剧本与拓扑推演' },
-    ],
-  },
-  {
-    phaseId: 'phase_lookdev',
-    phaseTitle: '阶段 2 · 全剧资产清单、规格与定妆',
-    tools: [
-      { tool: 'film.asset_manifest', label: '全剧资产清单提取' },
-      { tool: 'film.entity_spec', label: '单实体视觉规格推演', dynamic: true },
-      { tool: 'film.lookdev', label: '视觉资产定妆', dynamic: true },
-    ],
-  },
-  {
-    phaseId: 'phase_storyboard',
-    phaseTitle: '阶段 3 · 分幕摄制台本与分镜',
-    tools: [
-      { tool: 'film.shooting_script', label: '分镜摄制台本', dynamic: true },
-      { tool: 'film.shot_video', label: '视频生成', dynamic: true },
-    ],
-  },
-  {
-    phaseId: 'phase_game',
-    phaseTitle: '阶段 4 · 互动游戏 PRD 与总装',
-    tools: [
-      { tool: 'game.prd', label: '互动游戏 PRD 规格' },
-      { tool: 'game.assembly', label: '互动游戏总装' },
-    ],
-  },
-];
+/** 流水线阶段骨架统一由 pipeline-catalog 提供，这里保留出口供既有调用方使用 */
+export { buildPlanPhasesPreview };
 
-const END_PHASE_ORDER: Record<PlanEndPhase, number> = {
-  planner: 0,
-  lookdev: 1,
-  storyboard: 2,
-  game: 3,
-};
-
-export function buildPlanPhasesPreview(
-  startToolName?: string,
-  endPhase?: PlanEndPhase
-): PlanPhasePreview[] | undefined {
-  if (!endPhase || endPhase === 'planner') return undefined;
-  const startPhaseId = startToolName ? buildPlanStepDescriptor(startToolName).phaseId : 'phase_planner';
-  const startIdx = Math.max(0, PHASE_PREVIEW_CATALOG.findIndex((p) => p.phaseId === startPhaseId));
-  const endIdx = END_PHASE_ORDER[endPhase] ?? 3;
-  if (endIdx <= startIdx) return undefined;
-  return PHASE_PREVIEW_CATALOG.slice(startIdx, endIdx + 1);
+/**
+ * 计划的停点工序：显式 endTool 优先；只给阶段（endPhase）时取该阶段最后一道工序，
+ * 保证「停在某阶段」与「停在具体工序」走同一套停点判断。
+ */
+export function resolvePlanStopTool(scope?: { endPhase?: PlanEndPhase; endTool?: string }): string | undefined {
+  if (scope?.endTool) return scope.endTool;
+  return scope?.endPhase ? lastToolOfPhase(scope.endPhase) : undefined;
 }
 
 /**
@@ -98,26 +56,12 @@ export function buildPlanStepDescriptor(
   artifactRef: PlanStepArtifactRef;
 } {
   const gate: 'auto' | 'approval' = APPROVAL_GATE_TOOLS.has(toolName) ? 'approval' : 'auto';
+  const stage = findStageByTool(toolName);
 
-  if (toolName.startsWith('planner.')) {
-    return {
-      phaseId: 'phase_planner',
-      phaseTitle: '阶段 1 · 互动全景剧本',
-      gate,
-      artifactRef: {
-        tab: 'planner',
-        label: '查看剧本与拓扑',
-        targetKind: 'screenplay',
-      },
-    };
-  }
-
-  if (
-    toolName === 'film.asset_manifest' ||
-    toolName === 'film.entity_spec' ||
-    toolName === 'film.lookdev' ||
-    toolName === 'film.image_upscale'
-  ) {
+  let artifactRef: PlanStepArtifactRef;
+  if (stage.endPhase === 'planner') {
+    artifactRef = { tab: 'planner', label: '查看剧本与拓扑', targetKind: 'screenplay' };
+  } else if (stage.endPhase === 'lookdev') {
     const targetKind =
       params.targetKind === 'character' || params.targetKind === 'location' || params.targetKind === 'item'
         ? params.targetKind
@@ -131,52 +75,32 @@ export function buildPlanStepDescriptor(
         : toolName === 'film.image_upscale'
         ? '查看超分结果'
         : '查看定妆图';
-    return {
-      phaseId: 'phase_lookdev',
-      phaseTitle: '阶段 2 · 视觉定妆工坊',
-      gate,
-      artifactRef: {
-        tab: 'visual',
-        label,
-        ...(targetKind ? { targetKind } : {}),
-        ...(targetId ? { targetId } : {}),
-      },
+    artifactRef = {
+      tab: 'visual',
+      label,
+      ...(targetKind ? { targetKind } : {}),
+      ...(targetId ? { targetId } : {}),
     };
-  }
-
-  if (toolName === 'film.shooting_script' || toolName.startsWith('film.shot_')) {
+  } else if (stage.endPhase === 'storyboard') {
     const clipId = typeof params.clipId === 'string' ? params.clipId : undefined;
     const shotId = typeof params.shotId === 'string' ? params.shotId : undefined;
-    const label =
-      toolName === 'film.shooting_script'
-        ? '查看分幕台本'
-        : shotId
-        ? `定位到 ${shotId}`
-        : '查看分镜';
-    return {
-      phaseId: 'phase_storyboard',
-      phaseTitle: '阶段 3 · 分幕摄制与分镜',
-      gate,
-      artifactRef: {
-        tab: 'visual',
-        label,
-        targetKind: toolName === 'film.shooting_script' ? 'clip' : 'shot',
-        ...(clipId ? { clipId } : {}),
-        ...(shotId ? { shotId } : {}),
-      },
+    const label = toolName === 'film.shooting_script' ? '查看分幕台本' : shotId ? `定位到 ${shotId}` : '查看分镜';
+    artifactRef = {
+      tab: 'visual',
+      label,
+      targetKind: toolName === 'film.shooting_script' ? 'clip' : 'shot',
+      ...(clipId ? { clipId } : {}),
+      ...(shotId ? { shotId } : {}),
     };
-  }
-
-  return {
-    phaseId: 'phase_game',
-    phaseTitle: '阶段 4 · 互动游戏总装',
-    gate,
-    artifactRef: {
+  } else {
+    artifactRef = {
       tab: 'game',
       label: toolName === 'game.prd' ? '查看游戏 PRD' : '试玩互动成片',
       targetKind: toolName === 'game.prd' ? 'prd' : 'game',
-    },
-  };
+    };
+  }
+
+  return { phaseId: stage.phaseId, phaseTitle: stage.phaseTitle, gate, artifactRef };
 }
 
 export interface RouteMessageFilter {

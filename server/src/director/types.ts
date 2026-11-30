@@ -178,12 +178,19 @@ export interface PlanPhasePreview {
 }
 
 export interface PlanScope {
-  /** 本次联合计划的目标终点阶段（未指定时仅执行当前单阶段） */
+  /**
+   * 横向范围的细粒度表达：停在哪道工序。该工序的全部实例完成后计划收官，不再向后推进。
+   * 解析后折算为 endTool + endPhase 落库，编排器统一按 endTool（缺省取 endPhase 阶段末尾工序）判停。
+   */
+  stopAfter?: string;
+  /** 横向范围的阶段粒度别名：停在哪个阶段末尾 */
   endPhase?: PlanEndPhase;
-  /** 可选目标终点工序工具名（支持停在某大阶段内的具体小步，如 film.shooting_script / game.prd） */
+  /** 与 stopAfter 同义的落库字段（支持停在大阶段内的具体小步） */
   endTool?: string;
   /** 若创作者指定仅推进特定分幕（如 ['clip_1']），则分镜阶段仅展开这些分幕 */
   targetClipIds?: string[];
+  /** 纵向范围按幕序号表达（第几幕，从 1 起）。剧本落盘前即可填写，编排时再对应到具体幕 */
+  targetActs?: number[];
   /** 是否仅针对上游变更后标脏（stale）的下游资产做增量重排 */
   onlyStale?: boolean;
 }

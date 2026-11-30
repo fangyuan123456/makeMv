@@ -116,8 +116,10 @@ export async function expandGameAssemblyPhaseSteps(params: {
   sessionId: string;
   messageId: string;
   parentTaskId?: string;
+  /** 计划停在「PRD」时不派发总装 */
+  stopAfter?: string;
 }): Promise<PlanStepRecord[]> {
-  const { projectId, sessionId, messageId, parentTaskId } = params;
+  const { projectId, sessionId, messageId, parentTaskId, stopAfter } = params;
   const prdTask = await taskDispatcher.dispatch({
     projectId,
     toolName: 'game.prd',
@@ -127,6 +129,19 @@ export async function expandGameAssemblyPhaseSteps(params: {
   });
   const prdLive = taskStore.getTask(prdTask.taskId) || prdTask;
   const prdDesc = buildPlanStepDescriptor('game.prd', {});
+
+  const prdStep: PlanStepRecord = {
+    stepIndex: 0,
+    taskId: prdLive.taskId,
+    tool: 'game.prd',
+    title: '游戏产品 PRD 规格',
+    status: prdLive.status,
+    phaseId: prdDesc.phaseId,
+    phaseTitle: prdDesc.phaseTitle,
+    gate: prdDesc.gate,
+    artifactRef: prdDesc.artifactRef,
+  };
+  if (stopAfter === 'game.prd') return [prdStep];
 
   const assemblyTask = await taskDispatcher.dispatch({
     projectId,
@@ -140,17 +155,7 @@ export async function expandGameAssemblyPhaseSteps(params: {
   const assemblyDesc = buildPlanStepDescriptor('game.assembly', {});
 
   return [
-    {
-      stepIndex: 0,
-      taskId: prdLive.taskId,
-      tool: 'game.prd',
-      title: '游戏产品 PRD 规格',
-      status: prdLive.status,
-      phaseId: prdDesc.phaseId,
-      phaseTitle: prdDesc.phaseTitle,
-      gate: prdDesc.gate,
-      artifactRef: prdDesc.artifactRef,
-    },
+    prdStep,
     {
       stepIndex: 0,
       taskId: assemblyLive.taskId,

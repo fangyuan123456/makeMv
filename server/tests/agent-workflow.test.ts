@@ -8,6 +8,7 @@ import { mergeStreamedAndToolReply } from '../src/director/context.js';
 import { createIntentTools, DirectorIntentResolver } from '../src/director/intent.js';
 import { JsonStreamStringExtractor } from '../src/utils/JsonStreamStringExtractor.js';
 import { buildTrailingPhasePlaceholders, dispatchApprovedIntent } from '../src/director/plan-orchestrator.js';
+import { buildPlanPhasesPreview } from '../src/director/pipeline-catalog.js';
 import { taskDispatcher, taskStore, taskToolRegistry } from '../src/task-engine/index.js';
 import { BaseTaskTool } from '../src/tools/base/task-tool.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
@@ -1147,30 +1148,71 @@ test('masterPlan creates parent director.master_plan task, links child parentTas
   }
 });
 
-test('modify intent inherits operations from pendingProposal when updating planScope only', () => {
-  const projectId = `test_modify_scope_${Date.now()}`;
-  const session = new IntentTestAgent({ projectId, sessionId: 'modify_scope_test' });
+test('masterPlan scoped to a phase stops at that phase and never advances to downstream work', async () => {
+  const projectId = `test_master_stop_${Date.now()}`;
+  const store = new AgentSessionStore(projectId, 'director');
+  const messageId = `msg_stop_${Date.now()}`;
+  const mk = (taskId: string, toolName: string, input: Record<string, any> = {}) => ({
+    taskId,
+    projectId,
+    toolName,
+    retryCount: 0,
+    maxRetries: 0,
+    status: 'completed' as const,
+    input: { projectId, ...input, __chatContext: { sessionId: 'director', messageId } },
+    createdAt: Date.now() - 5000,
+    completedAt: Date.now(),
+    durationMs: 100,
+  });
+  const sp = mk('stop_sp', 'planner.screenplay_writer');
+  const manifest = mk('stop_manifest', 'film.asset_manifest');
+  const spec = mk('stop_spec', 'film.entity_spec', { targetKind: 'character', targetId: 'c1' });
+  const look = mk('stop_look', 'film.lookdev', { targetKind: 'character', targetId: 'c1' });
+
   try {
-    session.appendMessage({
+    // 前三步已完成并落库，计划消息引用它们
+    [sp, manifest, spec].forEach((task) => taskStore.saveTask(task));
+    const msg = store.appendMessage({
+      id: messageId,
       role: 'assistant',
-      content: '全流程待审方案',
-      proposal: {
-        action: 'propose',
-        title: '互动影游 · 测试',
-        operations: [{ tool: 'test.chat_workflow', title: '步骤1', params: { value: 42 } }],
-        planScope: { endPhase: 'game' },
+      content: '已批准：做到定妆为止。',
+      taskId: 'stop_plan',
+      taskTitle: '做到定妆为止',
+      metadata: {
+        masterPlan: true,
+        summaryStatus: 'pending',
+        planScope: { endPhase: 'lookdev' },
+        planPhases: buildPlanPhasesPreview('planner.screenplay_writer', 'game'),
       },
+      planSteps: [
+        { stepIndex: 0, taskId: sp.taskId, tool: sp.toolName, title: '剧本', phaseId: 'phase_planner', phaseTitle: '阶段 1', gate: 'auto' },
+        { stepIndex: 1, taskId: manifest.taskId, tool: manifest.toolName, title: '资产清单', phaseId: 'phase_lookdev', phaseTitle: '阶段 2', gate: 'auto' },
+        { stepIndex: 2, taskId: spec.taskId, tool: spec.toolName, title: '视觉规格', phaseId: 'phase_lookdev', phaseTitle: '阶段 2', gate: 'auto' },
+        { stepIndex: 3, taskId: look.taskId, tool: look.toolName, title: '定妆', phaseId: 'phase_lookdev', phaseTitle: '阶段 2', gate: 'auto' },
+        // 计划卡上排在停点之后的占位步骤
+        ...buildTrailingPhasePlaceholders('phase_lookdev', 'game').map((step, idx) => ({ ...step, stepIndex: 4 + idx })),
+      ],
     });
-    const modified = session.resolve({
-      action: 'modify',
-      title: '仅跑到分镜阶段',
-      planScope: { endPhase: 'storyboard' },
-    });
-    assert.equal(modified?.action, 'modify');
-    assert.equal(modified?.operations?.length, 1);
-    assert.equal(modified?.operations?.[0].tool, 'test.chat_workflow');
-    assert.equal(modified?.operations?.[0].params?.value, 42);
-    assert.equal(modified?.planScope?.endPhase, 'storyboard');
+
+    // 最后一步定妆完成 → 触发计划推进判定
+    taskStore.saveTask(look);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+
+    const projected = store.getMessages().find((m) => m.id === msg.id);
+    assert.ok(projected?.planSteps);
+    // 停在定妆：停点之后的占位步骤不属于本次范围，从计划里摘掉，计划以全部完成收官
+    assert.deepEqual(
+      projected.planSteps.map((step) => step.status),
+      ['completed', 'completed', 'completed', 'completed']
+    );
+    assert.equal(projected.taskStatus, 'completed');
+    assert.deepEqual(
+      (projected.metadata?.planPhases || []).map((phase: any) => phase.phaseId),
+      ['phase_planner', 'phase_lookdev']
+    );
+    // 没有越过停点派发任何分镜或后续工序
+    const dispatched = taskStore.getTasksByProject(projectId).map((task) => task.toolName);
+    assert.equal(dispatched.some((name) => /shooting_script|shot_|game\./.test(name)), false);
   } finally {
     fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
   }

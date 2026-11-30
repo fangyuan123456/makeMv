@@ -95,7 +95,7 @@ export type StoryboardPhase =
   | 'STAGE_2_PENDING' // 镜头视听推演与关键帧生图 (已有镜头，待推演或生图)
   | 'STAGE_COMPLETED'; // 全幕制作就绪
 
-export function evaluateStoryboardPhase(params: {
+function evaluateStoryboardPhase(params: {
   hasShootingScript: boolean;
   shotsCount: number;
   unrenderedShotsCount: number;
@@ -239,17 +239,6 @@ export function getStoryboardContext(projectId: string, clipId: string, targetSh
 }
 
 
-function matchesTargetClip(clipId: string, actIndexZeroBased: number, targetClipSet: Set<string>): boolean {
-  if (targetClipSet.has(clipId)) return true;
-  const actNum = actIndexZeroBased + 1;
-  return (
-    targetClipSet.has(`c${actNum}`) ||
-    targetClipSet.has(`clip_${actNum}`) ||
-    targetClipSet.has(`act_${actNum}`) ||
-    targetClipSet.has(String(actNum))
-  );
-}
-
 export function getTargetStoryboardClipIds(params: {
   projectId: string;
   targetClipIds?: string[];
@@ -263,8 +252,8 @@ export function getTargetStoryboardClipIds(params: {
     project?.artifacts?.storyboards || [];
   const targetClipSet = targetClipIds?.length ? new Set(targetClipIds) : null;
   return allClips
-    .filter((clip, idx) => {
-      if (targetClipSet && !matchesTargetClip(clip.id, idx, targetClipSet)) return false;
+    .filter((clip) => {
+      if (targetClipSet && !targetClipSet.has(clip.id)) return false;
       if (!onlyStale) return true;
       const sb = storyboards.find((item) => item.clipId === clip.id || item.sourceNodeId === clip.id);
       const hasShots = Boolean(sb?.shots && sb.shots.length > 0);
@@ -288,8 +277,8 @@ export async function expandStoryboardPhaseSteps(params: {
   const storyboards: Array<{ clipId?: string; sourceNodeId?: string; shots?: any[] }> =
     project?.artifacts?.storyboards || [];
   const targetClipSet = targetClipIds?.length ? new Set(targetClipIds) : null;
-  const clips = allClips.filter((clip, idx) => {
-    if (targetClipSet && !matchesTargetClip(clip.id, idx, targetClipSet)) return false;
+  const clips = allClips.filter((clip) => {
+    if (targetClipSet && !targetClipSet.has(clip.id)) return false;
     if (!onlyStale) return true;
     const sb = storyboards.find((item) => item.clipId === clip.id || item.sourceNodeId === clip.id);
     const hasShots = Boolean(sb?.shots && sb.shots.length > 0);
@@ -411,52 +400,6 @@ export async function expandNextShotStep(params: {
     },
   ];
 }
-
-/**
- * 一次性展开某幕所有镜头（已废弃，仅保留以备单独修复场景，正常流程不调用）。
- * @deprecated 请使用 expandNextShotStep 按镜头逐一展开。
- */
-export async function expandStoryboardShotSteps(params: {
-  projectId: string;
-  sessionId: string;
-  messageId: string;
-  parentTaskId?: string;
-  targetClipIds?: string[];
-  onlyStale?: boolean;
-  staleMap?: ProjectStaleMap | null;
-}): Promise<PlanStepRecord[]> {
-  const { projectId, sessionId, messageId, parentTaskId, targetClipIds, onlyStale, staleMap } = params;
-  const project = ProjectStore.getInstance().getProject(projectId);
-  const allClips: Array<{ id: string; title?: string }> = project?.artifacts?.screenplay_json?.clips || [];
-  const storyboards: Array<{ clipId?: string; sourceNodeId?: string; shots?: any[] }> =
-    project?.artifacts?.storyboards || [];
-  const targetClipSet = targetClipIds?.length ? new Set(targetClipIds) : null;
-
-  const orderedClipIds =
-    allClips.length > 0
-      ? allClips.map((c) => c.id)
-      : storyboards.map((sb) => sb.clipId || sb.sourceNodeId).filter((id): id is string => Boolean(id));
-
-  const shotSteps: PlanStepRecord[] = [];
-  for (const clipId of orderedClipIds) {
-    if (targetClipSet && !targetClipSet.has(clipId)) continue;
-    const sb = storyboards.find((item) => item.clipId === clipId || item.sourceNodeId === clipId);
-    const shots: any[] = Array.isArray(sb?.shots) ? sb.shots : [];
-    for (let i = 0; i < shots.length; i++) {
-      const shot = shots[i];
-      const shotId = shot?.shotId;
-      if (!shotId) continue;
-      if (onlyStale && shot.videoUrl && !staleMap?.clips?.[clipId]) continue;
-      const steps = await expandNextShotStep({
-        projectId, sessionId, messageId, parentTaskId, clipId, shotId,
-        shotTitle: shot.title,
-      });
-      shotSteps.push(...steps);
-    }
-  }
-  return shotSteps;
-}
-
 
 export function renderStoryboardStatusLine(projectId: string, clipId?: string): string {
   const sbCtx = clipId ? getStoryboardContext(projectId, clipId) : null;

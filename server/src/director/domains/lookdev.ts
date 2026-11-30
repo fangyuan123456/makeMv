@@ -202,8 +202,10 @@ export async function expandLookdevPhaseSteps(params: {
   parentTaskId?: string;
   onlyStale?: boolean;
   staleMap?: ProjectStaleMap | null;
+  /** 计划停在本阶段内时，只展开到这道工序为止 */
+  stopAfter?: string;
 }): Promise<PlanStepRecord[]> {
-  const { projectId, sessionId, messageId, parentTaskId, onlyStale, staleMap } = params;
+  const { projectId, sessionId, messageId, parentTaskId, onlyStale, staleMap, stopAfter } = params;
   const { characters, locations, items } = getLookdevContext(projectId);
   const groups: Array<{ list: any[]; kind: 'character' | 'location' | 'item'; idKey: string }> = [
     { list: characters, kind: 'character', idKey: 'characterId' },
@@ -254,6 +256,7 @@ export async function expandLookdevPhaseSteps(params: {
       gate: specDesc.gate,
       artifactRef: specDesc.artifactRef,
     });
+    if (stopAfter === 'film.entity_spec') continue;
 
     const lookdevTask = await taskDispatcher.dispatch({
       projectId,
