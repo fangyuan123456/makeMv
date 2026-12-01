@@ -430,11 +430,14 @@ export function compileMediaPrompt(input: MediaCompileInput): CompiledMediaResul
   }
 
   // 智能动态动作与姿态负向词排斥：当动作非站姿时物理排斥直立先验（综合正文、微调指令与姿态硬约束）
+  // 仅对入画角色成立：空镜没有姿态可言，且场景描述里的「爬满枯藤」「散落一地」会被动词表误命中
   const poseDirectiveText = poseDirective
     ? `${poseDirective.label || ''} ${poseDirective.instruction || ''} ${poseDirective.presetId || ''}`
     : '';
   const poseScanContext = `${rawBase} ${instruction || ''} ${poseDirectiveText}`;
-  const isCrouchingOrLowPose = /蹲|缩|蜷缩|跪|爬|坐|卧|倒地|贴地|贴墙|低重心|crouch|squat|cower|kneel|sitting|laying/i.test(poseScanContext);
+  const isCrouchingOrLowPose =
+    hasFocusedCharacters &&
+    /蹲|缩|蜷缩|跪|爬|坐|卧|倒地|贴地|贴墙|低重心|crouch|squat|cower|kneel|sitting|laying/i.test(poseScanContext);
   if (isCrouchingOrLowPose) {
     const poseExclusions = 'standing, standing pose, upright, straight legs, full length standing, two legs straight, 站立, 站姿, 直立, 双腿站立, 笔直站姿';
     if (!negativePrompt.includes('standing')) {
@@ -442,8 +445,9 @@ export function compileMediaPrompt(input: MediaCompileInput): CompiledMediaResul
     }
   }
 
-  // 智能动态手持道具负向词排斥：当持有道具时物理排斥两手空空先验
-  const hasItemHoldingAction = (resolved.matchedItems.length > 0 || (entities.items && entities.items.length > 0)) &&
+  // 智能动态手持道具负向词排斥：当持有道具时物理排斥两手空空先验（同样是手部先验，空镜不适用）
+  const hasItemHoldingAction = hasFocusedCharacters &&
+    (resolved.matchedItems.length > 0 || (entities.items && entities.items.length > 0)) &&
     /握|拿|持|抓|捏|抵住|提着|握持|grip|holding|clutching/i.test(poseScanContext);
   if (hasItemHoldingAction) {
     const propExclusions = 'empty hands, empty-handed, missing props, without props, 空手, 双手空空, 未拿道具, 道具消失';
