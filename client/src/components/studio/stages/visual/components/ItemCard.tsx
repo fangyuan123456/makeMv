@@ -75,6 +75,8 @@ export const ItemCard: React.FC<ItemCardProps> = ({
   onRetryTask,
 }) => {
   const itemId = item.itemId || item.id;
+  // 是否已提炼出材质提示词：promptZh 为空时框内是道具描述摘要，不能当成已提炼
+  const hasSpec = Boolean(String(item.promptZh || '').trim());
   const imageUrl = item.imageUrl || item.referenceImageUrl;
   const itemTaskStatus = getEntityTaskStatus(tasks, ['film.lookdev', 'film.entity_spec'], {
     itemId,
@@ -181,6 +183,12 @@ export const ItemCard: React.FC<ItemCardProps> = ({
               {itemTaskStatus.error}
             </span>
           </div>
+        ) : !hasSpec ? (
+          <div className="text-center text-slate-400">
+            <span className="text-4xl block mb-2">🧰</span>
+            <span className="text-xs font-semibold">待提炼材质</span>
+            <span className="text-[10px] text-slate-400 block mt-0.5">提炼材质词后出图更准</span>
+          </div>
         ) : (
           <div className="text-center text-slate-400"><span className="text-4xl block mb-2">🧰</span><span className="text-xs font-semibold">待生成道具特写</span></div>
         )}
@@ -210,6 +218,14 @@ export const ItemCard: React.FC<ItemCardProps> = ({
             {isSpecExtracting && (
               <span className="text-[9px] font-semibold text-indigo-600 bg-indigo-50 border border-indigo-200/80 px-1.5 py-0.2 rounded-md animate-pulse">
                 推演材质中…
+              </span>
+            )}
+            {!hasSpec && !isSpecExtracting && (
+              <span
+                className="text-[9px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 px-1.5 py-0.2 rounded-md"
+                title="尚未提炼材质提示词，框内是剧本里的道具描述"
+              >
+                未提炼 · 剧本摘要
               </span>
             )}
           </span>

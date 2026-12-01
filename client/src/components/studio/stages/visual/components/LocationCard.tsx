@@ -89,6 +89,8 @@ export const LocationCard: React.FC<LocationCardProps> = ({
   isEntityUpscaling,
 }) => {
   const locId = loc.locationId || loc.id;
+  // 是否已提炼出置景提示词：promptZh 为空时框内是氛围摘要，不能当成已提炼
+  const hasSpec = Boolean(String(loc.promptZh || '').trim());
   const locTaskStatus = getEntityTaskStatus(tasks, ['film.lookdev', 'film.entity_spec'], {
     locationId: locId,
     id: locId,
@@ -175,6 +177,12 @@ export const LocationCard: React.FC<LocationCardProps> = ({
             <span className="text-[10px] text-rose-600/90 mt-1 line-clamp-2 px-2" title={locTaskStatus.error}>
               {locTaskStatus.error}
             </span>
+          </div>
+        ) : !hasSpec ? (
+          <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center">
+            <span className="text-3xl mb-1.5">🏞️</span>
+            <span className="text-xs font-semibold">待提炼置景</span>
+            <span className="text-[10px] text-slate-400 mt-1">可直接生成，提炼置景词后更准确</span>
           </div>
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center">
@@ -298,6 +306,14 @@ export const LocationCard: React.FC<LocationCardProps> = ({
             {isSpecExtracting && (
               <span className="text-[9px] font-semibold text-indigo-600 bg-indigo-50 border border-indigo-200/80 px-1.5 py-0.2 rounded-md animate-pulse">
                 推演置景中…
+              </span>
+            )}
+            {!hasSpec && !isSpecExtracting && (
+              <span
+                className="text-[9px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 px-1.5 py-0.2 rounded-md"
+                title="尚未提炼置景提示词，框内是剧本里的氛围摘要"
+              >
+                未提炼 · 剧本摘要
               </span>
             )}
           </span>

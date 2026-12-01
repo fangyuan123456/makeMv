@@ -1508,6 +1508,14 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
                           ? '👤 角色定妆设定 (Prompt)'
                           : '📦 道具特写设定 (Prompt)'}
                       </span>
+                      {!String(activeSelectedEntity.promptZh || '').trim() && (
+                        <span
+                          className="text-[9px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 px-1.5 py-0.2 rounded-md"
+                          title="尚未提炼生图提示词，下方内容来自剧本描述"
+                        >
+                          未提炼 · 剧本摘要
+                        </span>
+                      )}
                     </span>
                     {isPromptChanged && (
                       <button

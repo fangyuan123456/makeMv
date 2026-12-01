@@ -81,6 +81,8 @@ export const CharacterCard: React.FC<CharacterCardProps> = ({
   isEntityUpscaling,
 }) => {
   const charId = char.characterId || char.id;
+  // 是否已提炼出生图提示词：promptZh 为空时输入框里显示的是剧本外貌摘要，不能当成已提炼
+  const hasSpec = Boolean(String(char.promptZh || '').trim());
   const charTaskStatus = getEntityTaskStatus(tasks, ['film.lookdev', 'film.entity_spec'], {
     characterId: charId,
     id: charId,
@@ -169,6 +171,14 @@ export const CharacterCard: React.FC<CharacterCardProps> = ({
             <span className="text-xs font-bold text-rose-700">生成中断或失败</span>
             <span className="text-[10px] text-rose-600/90 mt-1 line-clamp-2 px-2" title={charTaskStatus.error}>
               {charTaskStatus.error}
+            </span>
+          </div>
+        ) : !hasSpec ? (
+          <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center">
+            <span className="text-3xl mb-2">🎭</span>
+            <span className="text-xs font-semibold">待提炼特征</span>
+            <span className="text-[10px] text-slate-400 mt-1">
+              可直接生成，提炼生图词后更准确
             </span>
           </div>
         ) : (
@@ -301,6 +311,14 @@ export const CharacterCard: React.FC<CharacterCardProps> = ({
             {isSpecExtracting && (
               <span className="text-[9px] font-semibold text-indigo-600 bg-indigo-50 border border-indigo-200/80 px-1.5 py-0.2 rounded-md animate-pulse">
                 推演特征中…
+              </span>
+            )}
+            {!hasSpec && !isSpecExtracting && (
+              <span
+                className="text-[9px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 px-1.5 py-0.2 rounded-md"
+                title="尚未提炼生图提示词，框内是剧本里的外貌摘要"
+              >
+                未提炼 · 剧本摘要
               </span>
             )}
           </span>
