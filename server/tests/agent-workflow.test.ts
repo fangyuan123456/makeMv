@@ -1737,7 +1737,7 @@ test('master plan with targetEntities expands only the scoped entity', async () 
       taskTitle: '主角定妆',
       metadata: {
         masterPlan: true,
-        planScope: { endTool: 'film.lookdev', endPhase: 'lookdev', targetEntities: ['primary'] },
+        planScope: { endTool: 'film.lookdev', endPhase: 'lookdev', targetEntities: ['沈砚秋'] },
       },
       planSteps: [
         {

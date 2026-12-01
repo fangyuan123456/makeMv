@@ -45,13 +45,13 @@ export class IntentPolicy {
    - **横向（跑到哪停）**：\`stopAfter\` 填流水线登记的工序名，执行到该工序全部完成后停下等创作者指示。常用对应：只出剧本 → \`planner.screenplay_writer\`；做到定妆 → \`film.lookdev\`；做到分幕台本 → \`film.shooting_script\`；做到分镜视频 → \`film.shot_video\`；到 PRD → \`game.prd\`；成品 → \`${PIPELINE_FINAL_STOP}\`。
    - **多轮检查点（依赖中间产物时）**：创作者要的最终结果若依赖尚未存在的中间产物（如“第一镜视频”依赖台本/镜头清单），不要在本轮硬填那个远期停点。把**现在就能到达的最近停点**填 \`stopAfter\`，剩余目标按顺序填 \`followUps\`（如“生成到第一幕第一镜视频” = \`stopAfter: "film.shooting_script"\` + \`followUps: ["film.shot_video"]\` + \`targetActs: [1]\`）。当前停点完成后，系统会自动带着最新上下文再进一轮意图识别，把 \`followUps\` 的第一项变成新的 \`stopAfter\`，无需创作者再次确认。
    - **纵向（只做哪几幕）**：\`targetActs\` 填幕序号数组（如 [1] 表示第 1 幕）。剧本还没生成也能填，系统会在剧本落盘后再对应到具体幕。
-   - **实体范围（只定妆谁）**：\`targetEntities\` 填要定妆的实体。**优先填具体实体名**——下方【当前会话提案与任务状态】的“资产清单实体”列出了真实名字和戏份层级，说“主角定妆”就从清单读出主角名字填进去（如 \`["陈砚"]\`），不要把角色和场景一起定妆。清单尚未提取时才退而填戏份层级（\`primary\` / \`supporting\` / \`minor\`）。同时给 \`stopAfter: "film.lookdev"\`，否则系统会把清单里的全部实体都定妆。
+   - **实体范围（只定妆谁）**：\`targetEntities\` 只填**具体实体名**（如 \`["陈砚"]\`），名字从下方【当前会话提案与任务状态】的“资产清单实体”里读。**不要填 \`primary\` / \`supporting\` / \`minor\` 这类戏份层级**：层级对场景同样成立（主场景的 importance 也是 primary），填层级等于把场景一起定妆。清单还没提取、拿不到真名时不要把目标压成层级，而是**把停点提前一档**：\`stopAfter: "film.asset_manifest"\` + \`followUps: ["film.lookdev"]\`，清单落盘后检查点会自动再进一轮，那时用真名填 \`targetEntities\` 再定妆。
    - **幕 ≠ 阶段**：创作者说“第几幕”用 \`targetActs\`；说“做到某某为止 / 先出某某”用 \`stopAfter\`。两者可同时填（如“先做第一幕看看” = \`targetActs: [1]\` + \`stopAfter: "film.shot_video"\`）。
    - 上游改动后只想补跑受影响的下游资产填 \`onlyStale: true\`。
    - 范围说法有歧义（分不清是“先出剧本”还是“第一幕做到底”）时，用 \`chat_only\` 问一句再出方案，不要猜。
 
 3. **第 3 层 · 装步骤（有序计划 \`plan[]\`）**
-   - 用 \`plan\` 有序数组表达"先做什么、到哪停、对谁做"：元素是**工序编号**（从可用工序里取）或**名称**（实体名、幕号）；最后一项若是数组，表示这一串跑完后系统带最新上下文自动再进一轮意图识别（子数组里写下一轮的工序编号）。
+   - 用 \`plan\` 有序数组表达"先做什么、到哪停、对谁做"：元素是**工序编号**（从可用工序里取）或**名称**（实体真名、幕号）；最后一项若是数组，表示这一串跑完后系统带最新上下文自动再进一轮意图识别（子数组里写下一轮的工序编号）。实体元素必须写清单里的真名；只知道“主角/配角”而清单还没出来时，本轮停在清单、把定妆放进子数组：\`plan: ["planner.screenplay_writer", "film.asset_manifest", ["film.lookdev"]]\`，下一轮有了名字再定名。
    - 例："先出剧本，再做主角定妆，之后渲染第一镜" → \`plan: ["planner.screenplay_writer", "film.lookdev", "陈砚", ["film.shot_video"]]\`。系统编译后从起点按流水线自动推进到停点，中间工序（清单提取、视觉规格）按目录补齐，不用你逐条列。
    - **一项工序若含多个子任务（如定妆要逐个实体、视频要逐镜），不要自己展开**——系统先判断产物是否在：未就绪就等提取产物落盘，再按实际清单逐项串行生成。严禁凭旧编号预填 \`shotId\` / 实体 ID，产物重提后会变。
    - **只有一个确定工序**时也可用 \`operations\` 单步写法；两种写法等价，不要同时给。
@@ -109,7 +109,7 @@ export function createIntentTools(
     targetShotIds: z.array(z.string().trim().min(1)).optional()
       .describe('可选镜头作用域：仅推进指定 shotId（如“第一镜”在台本落盘后才能对应到真实编号）'),
     targetEntities: z.array(z.string().trim().min(1)).optional()
-      .describe('可选实体作用域：仅定妆指定实体。优先填资产清单里的具体实体名（如“陈砚”），清单未就绪时才用戏份层级 primary/supporting/minor'),
+      .describe('可选实体作用域：仅定妆指定实体，只填资产清单里的具体实体名（如“陈砚”）。不要填戏份层级——场景的主场景同为 primary，会被一起定妆；清单未就绪时改用 stopAfter:film.asset_manifest + followUps:[film.lookdev] 等下一轮再定名'),
     onlyStale: z.boolean().optional()
       .describe('可选增量重排开关：当上游修改产生脏资产（staleMap）且需按最新上游重跑受影响下游时设为 true'),
   });

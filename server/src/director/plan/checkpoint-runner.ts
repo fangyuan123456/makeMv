@@ -30,10 +30,16 @@ function buildCheckpointPrompt(scope: PlanScope, currentStop?: string): string {
   const resumeLine = currentStop
     ? `【检查点续跑】原计划停在检查点 ${currentStop}，该检查点已完成。创作者已一次性授权整条检查点链，本轮自动继续，无需再次确认。`
     : '【检查点续跑】上一检查点已完成，创作者已一次性授权整条检查点链，本轮自动继续，无需再次确认。';
+  // 定妆这一站专门盯实体范围：上一轮拿不到名字才把停点提前，本轮必须落成真名
+  const lookdevScopeLine =
+    nextStop === 'film.lookdev'
+      ? '资产清单已落盘：本轮 planScope.targetEntities 只填清单里的真实实体名（如“陈守义”），不要填 primary / supporting / minor——主场景的 importance 同样是 primary，填层级会把场景一起定妆。'
+      : null;
   return [
     resumeLine,
     `本轮新的停点：${nextStop}；后续检查点：${remainingText}。`,
     `纵向范围沿用原计划：targetActs = ${JSON.stringify(scope.targetActs || [])}，targetClipIds = ${JSON.stringify(scope.targetClipIds || [])}；不要再扩大到其他幕。`,
+    ...(lookdevScopeLine ? [lookdevScopeLine] : []),
     '创作者若指定了“第几镜”，把该镜头真实 shotId 填入 planScope.targetShotIds；编排器只展开这些镜头并在它们完成后停下。',
     '中间产物（如台本、镜头清单）已经落盘，本轮工具按最新项目上下文重新装配，可以直接写具体的 clipId / shotId。',
     '请直接调用 emit_director_intent(action: "propose", ...) 编排下一检查点的可执行步骤：',
