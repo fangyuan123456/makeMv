@@ -15,10 +15,10 @@
  * 编译产物仍是 operations + planScope，下游编排器零改动——这是一层通用表达，不是新执行引擎。
  */
 
-import type { PlanEntry, PlanScope } from './types.js';
-import { isKnownStopTool } from './pipeline-catalog.js';
+import type { PlanEntry, PlanScope } from '../types.js';
+import { isKnownStopTool } from '../plan/pipeline-catalog.js';
 
-export interface CompiledPlan {
+interface CompiledPlan {
   operations: Array<{ tool: string; title: string; params: Record<string, any> }>;
   scope: PlanScope;
 }

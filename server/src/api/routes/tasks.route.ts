@@ -5,7 +5,7 @@
 
 import { Router } from 'express';
 import { taskDispatcher, taskStore } from '../../task-engine/index.js';
-import { pauseActiveMasterPlanForProject } from '../../director/plan-orchestrator.js';
+import { pauseActiveMasterPlanForProject } from '../../director/plan/plan-orchestrator.js';
 import { sendSuccess, sendError } from '../helpers.js';
 
 export const tasksRouter = Router();

@@ -1,11 +1,11 @@
 /**
- * director/director-persistence.ts
+ * director/turn/persistence.ts
  * 流式结果落库：复盘回写、提案卡片落库、批准时关闭旧卡，以及复盘续跑的阶段骨架合并。
  * 会话读写通过注入的 store 完成，本模块不持有 Agent 实例。
  */
 
-import { hydratePlanSteps } from './summary-runner.js';
-import type { ConversationMessage, ParsedIntentResult } from './types.js';
+import { hydratePlanSteps } from '../plan/plan-steps.js';
+import type { ConversationMessage, ParsedIntentResult } from '../types.js';
 
 export interface PersistenceStore<TIntent> {
   getMessages(): ConversationMessage<TIntent>[];
@@ -15,13 +15,15 @@ export interface PersistenceStore<TIntent> {
   ): ConversationMessage<TIntent>;
 }
 
+export interface PersistOutcomeOptions<TIntent = any> {
+  targetMessageId?: string;
+  focusTagFields: Partial<ConversationMessage<TIntent>>;
+  pendingProposalId: string | null;
+}
+
 export function persistStreamOutcome<TIntent>(
   parsed: ParsedIntentResult<TIntent>,
-  opts: {
-    targetMessageId?: string;
-    focusTagFields: Partial<ConversationMessage<TIntent>>;
-    pendingProposalId: string | null;
-  },
+  opts: PersistOutcomeOptions<TIntent>,
   store: PersistenceStore<TIntent>
 ): void {
   const action = (parsed.intent as any)?.action;

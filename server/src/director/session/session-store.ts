@@ -1,109 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getProjectDir } from '../project-store/artifact-fs.js';
-import { atomicWriteJsonSync, safeReadJsonSync } from '../utils/atomicFile.js';
-import { taskStore } from '../task-engine/task-store.js';
-import { buildPlanPhasesPreview, findStageByTool, lastToolOfPhase } from './pipeline-catalog.js';
+import { getProjectDir } from '../../project-store/artifact-fs.js';
+import { atomicWriteJsonSync, safeReadJsonSync } from '../../utils/atomicFile.js';
+import { taskStore } from '../../task-engine/task-store.js';
+import { buildPlanStepDescriptor, computePlanAggregate } from '../plan/plan-steps.js';
 import type {
   ConversationMessage,
-  PlanEndPhase,
-  PlanStepArtifactRef,
   PlanStepRecord,
-} from './types.js';
-
-/** 流水线阶段骨架统一由 pipeline-catalog 提供，这里保留出口供既有调用方使用 */
-export { buildPlanPhasesPreview };
-
-/**
- * 计划的停点工序：显式 endTool 优先；只给阶段（endPhase）时取该阶段最后一道工序，
- * 保证「停在某阶段」与「停在具体工序」走同一套停点判断。
- */
-export function resolvePlanStopTool(scope?: { endPhase?: PlanEndPhase; endTool?: string }): string | undefined {
-  if (scope?.endTool) return scope.endTool;
-  return scope?.endPhase ? lastToolOfPhase(scope.endPhase) : undefined;
-}
-
-/**
- * 关键算力/人工确认闸门配置表（SSOT）。
- * 默认留空：所有工序免手动确认直接进入 Plan-and-Execute 执行；
- * 后续如需在特定关键节点恢复手动确认卡，只需将对应工具名加入此集合即可（例如 'film.lookdev'、'film.shot_video'、'game.assembly'）。
- */
-export const APPROVAL_GATE_TOOLS = new Set<string>([
-  // 'film.lookdev',
-  // 'film.shot_keyframe',
-  // 'film.shot_video',
-  // 'film.image_upscale',
-  // 'game.assembly',
-]);
-
-export function buildPlanStepDescriptor(
-  toolName: string,
-  params: Record<string, any> = {}
-): {
-  phaseId: string;
-  phaseTitle: string;
-  gate: 'auto' | 'approval';
-  artifactRef: PlanStepArtifactRef;
-} {
-  const gate: 'auto' | 'approval' = APPROVAL_GATE_TOOLS.has(toolName) ? 'approval' : 'auto';
-  const stage = findStageByTool(toolName);
-
-  let artifactRef: PlanStepArtifactRef;
-  if (stage.endPhase === 'planner') {
-    artifactRef = { tab: 'planner', label: '查看剧本与拓扑', targetKind: 'screenplay' };
-  } else if (stage.endPhase === 'lookdev') {
-    const targetKind =
-      params.targetKind === 'character' || params.targetKind === 'location' || params.targetKind === 'item'
-        ? params.targetKind
-        : undefined;
-    const targetId = typeof params.targetId === 'string' ? params.targetId : undefined;
-    const entityLabel =
-      typeof params.name === 'string' && params.name.trim()
-        ? params.name.trim()
-        : typeof params.entityLabel === 'string' && params.entityLabel.trim()
-        ? params.entityLabel.trim()
-        : undefined;
-    const label =
-      toolName === 'film.asset_manifest'
-        ? '查看资产清单'
-        : toolName === 'film.entity_spec'
-        ? '查看视觉规格'
-        : toolName === 'film.image_upscale'
-        ? '查看超分结果'
-        : '查看定妆图';
-    artifactRef = {
-      tab: 'visual',
-      label,
-      ...(targetKind ? { targetKind } : {}),
-      ...(targetId ? { targetId } : {}),
-      ...(entityLabel ? { entityLabel } : {}),
-    };
-  } else if (stage.endPhase === 'storyboard') {
-    const clipId = typeof params.clipId === 'string' ? params.clipId : undefined;
-    const shotId = typeof params.shotId === 'string' ? params.shotId : undefined;
-    const clipLabel =
-      typeof params.clipLabel === 'string' && params.clipLabel.trim()
-        ? params.clipLabel.trim()
-        : undefined;
-    const label = toolName === 'film.shooting_script' ? '查看分幕台本' : shotId ? `定位到 ${shotId}` : '查看分镜';
-    artifactRef = {
-      tab: 'visual',
-      label,
-      targetKind: toolName === 'film.shooting_script' ? 'clip' : 'shot',
-      ...(clipId ? { clipId } : {}),
-      ...(clipLabel ? { clipLabel } : {}),
-      ...(shotId ? { shotId } : {}),
-    };
-  } else {
-    artifactRef = {
-      tab: 'game',
-      label: toolName === 'game.prd' ? '查看游戏 PRD' : '试玩互动成片',
-      targetKind: toolName === 'game.prd' ? 'prd' : 'game',
-    };
-  }
-
-  return { phaseId: stage.phaseId, phaseTitle: stage.phaseTitle, gate, artifactRef };
-}
+} from '../types.js';
 
 export class AgentSessionStore<TIntent = any> {
   public static readonly UNIFIED_SESSION_ID = 'director';
@@ -198,7 +102,6 @@ export class AgentSessionStore<TIntent = any> {
             error: task.error,
             phaseId: step.phaseId || descriptor.phaseId,
             phaseTitle: step.phaseTitle || descriptor.phaseTitle,
-            gate: step.gate || descriptor.gate,
             artifactRef: step.artifactRef || descriptor.artifactRef,
           };
         });
@@ -331,13 +234,13 @@ export class AgentSessionStore<TIntent = any> {
   }
 }
 
-export interface ChatTaskContext {
+interface ChatTaskContext {
   sessionId: string;
   messageId: string;
   planStepIndex?: number;
 }
 
-export function stripTaskStateFromMessages<T extends Record<string, any>>(messages: T[]): Record<string, any>[] {
+function stripTaskStateFromMessages<T extends Record<string, any>>(messages: T[]): Record<string, any>[] {
   return messages.map((message) => {
     const { taskStatus, taskProgress, taskDurationMs, taskError, ...facts } = message;
     if (!Array.isArray(facts.planSteps)) return facts;
@@ -349,78 +252,4 @@ export function stripTaskStateFromMessages<T extends Record<string, any>>(messag
       }),
     };
   });
-}
-
-export function computePlanAggregate(steps: PlanStepRecord[]): {
-  taskStatus: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
-  taskProgress: { current: number; total: number; percent: number; message: string };
-  taskDurationMs?: number;
-  taskError?: string;
-} {
-  const total = steps.length;
-  const completedCount = steps.filter((s) => s.status === 'completed').length;
-  const failedSteps = steps.filter((s) => s.status === 'failed');
-  const cancelledCount = steps.filter((s) => s.status === 'cancelled').length;
-  const runningStep = steps.find((s) => s.status === 'running');
-  const activeCount = steps.filter((s) => s.status === 'pending' || s.status === 'running').length;
-
-  let taskStatus: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
-  if (activeCount > 0) {
-    taskStatus = runningStep || completedCount > 0 ? 'running' : 'pending';
-  } else if (failedSteps.length > 0) {
-    taskStatus = 'failed';
-  } else if (cancelledCount > 0 && completedCount === 0) {
-    taskStatus = 'cancelled';
-  } else {
-    taskStatus = 'completed';
-  }
-
-  const percent = total > 0 ? Math.round((completedCount / total) * 100) : 100;
-  const message = runningStep
-    ? `正在执行 (${completedCount + 1}/${total})：${runningStep.title}`
-    : activeCount > 0
-    ? `等待执行 (${completedCount}/${total})`
-    : failedSteps.length > 0
-    ? `完成 ${completedCount}/${total}，失败 ${failedSteps.length} 项`
-    : cancelledCount > 0
-    ? `已取消（已完成 ${completedCount}/${total}）`
-    : `全部 ${total} 项已完成`;
-
-  const totalDurationMs =
-    activeCount === 0
-      ? steps.reduce((sum, s) => sum + (s.durationMs || 0), 0)
-      : undefined;
-
-  return {
-    taskStatus,
-    taskProgress: { current: completedCount, total, percent, message },
-    ...(totalDurationMs !== undefined && totalDurationMs > 0 ? { taskDurationMs: totalDurationMs } : {}),
-    ...(failedSteps.length > 0 ? { taskError: failedSteps.map((s) => `${s.title}: ${s.error || '执行失败'}`).join('；') } : {}),
-  };
-}
-
-
-/**
- * 格式化实体在中文对话中的统一可读标识
- */
-export function formatPipelineEntityLabel(input: Record<string, any>): string {
-  const shotId = input.shotId;
-  if (shotId) {
-    const rawNumber = String(shotId).replace(/^[^-]+-0?/, '').replace(/^shot-0?/, '');
-    return `镜${rawNumber.padStart(2, '0')}`;
-  }
-  if (input.targetId) {
-    const name = input.name || input.targetName;
-    if (name) return String(name);
-    const kindLabel =
-      input.targetKind === 'character'
-        ? '角色'
-        : input.targetKind === 'location'
-        ? '场景'
-        : input.targetKind === 'item'
-        ? '道具'
-        : '目标';
-    return `${kindLabel} [${input.targetId}]`;
-  }
-  return '';
 }

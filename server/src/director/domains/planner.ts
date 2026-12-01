@@ -18,7 +18,7 @@ export function plannerCapabilities(): SubmittableToolSpec[] {
 import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { resolveProjectStorySource } from '../../project-store/story-source.js';
 
-export type PlannerPhase = 'STEP_1_PENDING' | 'STAGE_1_COMPLETED';
+type PlannerPhase = 'STEP_1_PENDING' | 'STAGE_1_COMPLETED';
 
 function buildScreenplaySummary(screenplay?: string | null): string {
   if (!screenplay || screenplay.trim().length <= 100) return '尚未生成剧本正文';

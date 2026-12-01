@@ -1,14 +1,14 @@
 /**
- * director/director-intent-gate.ts
+ * director/intent/gate.ts
  * turn 级意图门禁：系统复盘拦截、并发快照比对、创作者明确作废旧卡。
  * 纯客观校验委托 DirectorIntentResolver；本模块只做「本轮上下文是否允许该动作」的判断。
  */
 
 import { DirectorIntentResolver } from './intent.js';
-import type { ConversationMessage, SubmittableToolSpec } from './types.js';
-import type { TurnIntentContext } from './director-stream.js';
+import type { ConversationMessage, SubmittableToolSpec } from '../types.js';
+import type { TurnIntentContext } from '../turn/stream.js';
 
-export interface IntentGateHost<TIntent> {
+interface IntentGateHost<TIntent> {
   projectId: string;
   sessionId: string;
   clipId?: string;

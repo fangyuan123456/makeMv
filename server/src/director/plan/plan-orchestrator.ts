@@ -3,40 +3,37 @@
  * 联合制片计划编排与跨阶段推进引擎。
  */
 
-import { taskDispatcher, taskStore, partitionPlanWaves } from '../task-engine/index.js';
-import type { TaskRecord } from '../task-engine/types.js';
-import { computeProjectStaleMap } from '../project-store/freshness.js';
-import { ProjectStore } from '../project-store/ProjectStore.js';
+import { taskDispatcher, taskStore, partitionPlanWaves } from '../../task-engine/index.js';
+import type { TaskRecord } from '../../task-engine/types.js';
+import { computeProjectStaleMap } from '../../project-store/freshness.js';
+import { ProjectStore } from '../../project-store/ProjectStore.js';
 import {
   expandNextEntityStep,
   getPendingLookdevEntities,
   type LookdevEntityRef,
-} from './domains/lookdev.js';
+} from '../domains/lookdev.js';
 import {
   expandStoryboardPhaseSteps,
   expandNextShotStep,
   getTargetStoryboardClipIds,
   getClipShots,
-} from './domains/storyboard.js';
-import { expandGameAssemblyPhaseSteps } from './domains/game-assembly.js';
+} from '../domains/storyboard.js';
+import { expandGameAssemblyPhaseSteps } from '../domains/game-assembly.js';
 import {
+  buildPlanPhasesPreview,
   buildTrailingPhasePlaceholders,
   findStageByTool,
   stageIndexOfPhase,
 } from './pipeline-catalog.js';
+import { AgentSessionStore } from '../session/session-store.js';
 import {
-  AgentSessionStore,
-  buildPlanPhasesPreview,
   buildPlanStepDescriptor,
   computePlanAggregate,
-  resolvePlanStopTool,
-} from './session-store.js';
-import {
-  ensurePlanSummary,
-  ensureSingleTaskSummary,
   hydratePlanSteps,
   isPlanStepTerminal,
-} from './summary-runner.js';
+  resolvePlanStopTool,
+} from './plan-steps.js';
+import { ensurePlanSummary, ensureSingleTaskSummary } from '../session/summary-runner.js';
 import { runCheckpointFollowUp } from './checkpoint-runner.js';
 import type {
   ConversationMessage,
@@ -45,7 +42,7 @@ import type {
   PlanStepArtifactRef,
   PlanStepRecord,
   SessionActionIntent,
-} from './types.js';
+} from '../types.js';
 
 const masterPlanAdvancing = new Set<string>();
 
@@ -97,6 +94,66 @@ function nextManifestRef(
 }
 
 /** 范围里的幕序号在剧本落盘后才对应得到具体幕，这里做延迟解析；显式幕 id 优先 */
+/**
+ * 按波次派发一组工序：同波次受控并发，跨波次用 dependsOnTaskIds 严格串行接力。
+ * 「批准后派发」与「跨阶段自动推进」共用本函数，避免两份逐行相同的派发循环。
+ */
+async function dispatchPlanWaves(params: {
+  projectId: string;
+  sessionId: string;
+  parentMessageId: string;
+  resultMessageId: string;
+  planTaskId: string;
+  operations: NonNullable<SessionActionIntent['operations']>;
+}): Promise<{ steps: PlanStepRecord[]; firstTask?: TaskRecord }> {
+  const waves = partitionPlanWaves(params.projectId, params.operations);
+  const steps: PlanStepRecord[] = [];
+  let previousWaveTaskIds: string[] = [];
+  let firstTask: TaskRecord | undefined;
+
+  for (const wave of waves) {
+    const currentWaveTaskIds: string[] = [];
+    for (const { index, operation } of wave) {
+      const task = await taskDispatcher.dispatch({
+        projectId: params.projectId,
+        toolName: operation.tool,
+        parentTaskId: params.planTaskId,
+        input: {
+          ...(operation.params || {}),
+          projectId: params.projectId,
+          __chatContext: {
+            sessionId: params.sessionId,
+            messageId: params.parentMessageId,
+            planStepIndex: index,
+          },
+        },
+        idempotencyKey: `chat:${params.sessionId}:${params.resultMessageId}:${index}`,
+        ...(previousWaveTaskIds.length > 0 ? { dependsOnTaskIds: [...previousWaveTaskIds] } : {}),
+      });
+      const currentTask = taskStore.getTask(task.taskId) || task;
+      currentWaveTaskIds.push(currentTask.taskId);
+      if (index === 0) firstTask = currentTask;
+      const desc = buildPlanStepDescriptor(currentTask.toolName, (operation.params || {}) as Record<string, any>);
+      steps.push({
+        stepIndex: index,
+        taskId: currentTask.taskId,
+        tool: currentTask.toolName,
+        title: operation.title || currentTask.toolName,
+        status: currentTask.status,
+        phaseId: desc.phaseId,
+        phaseTitle: desc.phaseTitle,
+        artifactRef: desc.artifactRef,
+        ...(currentTask.progress ? { progress: currentTask.progress } : {}),
+        ...(currentTask.durationMs !== undefined ? { durationMs: currentTask.durationMs } : {}),
+        ...(currentTask.error ? { error: currentTask.error } : {}),
+      });
+    }
+    previousWaveTaskIds = currentWaveTaskIds;
+  }
+
+  return { steps, firstTask };
+}
+
 export function resolveTargetClipIds(projectId: string, scope?: PlanScope): string[] | undefined {
   if (scope?.targetClipIds && scope.targetClipIds.length > 0) return scope.targetClipIds;
   if (!scope?.targetActs || scope.targetActs.length === 0) return undefined;
@@ -250,50 +307,15 @@ export async function dispatchApprovedIntent(
         },
         idempotencyKey: `chat:${session.sessionId}:${result.messageId}:master_plan`,
       });
-      const waves = partitionPlanWaves(session.projectId, operations);
-      const newSteps: PlanStepRecord[] = [];
-      let previousWaveTaskIds: string[] = [];
-
-      for (const wave of waves) {
-        const currentWaveTaskIds: string[] = [];
-        for (const { index, operation } of wave) {
-          const task = await taskDispatcher.dispatch({
-            projectId: session.projectId,
-            toolName: operation.tool,
-            parentTaskId: planTask.taskId,
-            input: {
-              ...(operation.params || {}),
-              projectId: session.projectId,
-              __chatContext: {
-                sessionId: session.sessionId,
-                messageId: parentMessage.id,
-                planStepIndex: index,
-              },
-            },
-            idempotencyKey: `chat:${session.sessionId}:${result.messageId}:${index}`,
-            ...(previousWaveTaskIds.length > 0 ? { dependsOnTaskIds: [...previousWaveTaskIds] } : {}),
-          });
-          const currentTask = taskStore.getTask(task.taskId) || task;
-          currentWaveTaskIds.push(currentTask.taskId);
-          if (index === 0) result.task = currentTask;
-          const desc = buildPlanStepDescriptor(currentTask.toolName, (operation.params || {}) as Record<string, any>);
-          newSteps.push({
-            stepIndex: index,
-            taskId: currentTask.taskId,
-            tool: currentTask.toolName,
-            title: operation.title || currentTask.toolName,
-            status: currentTask.status,
-            phaseId: desc.phaseId,
-            phaseTitle: desc.phaseTitle,
-            gate: desc.gate,
-            artifactRef: desc.artifactRef,
-            ...(currentTask.progress ? { progress: currentTask.progress } : {}),
-            ...(currentTask.durationMs !== undefined ? { durationMs: currentTask.durationMs } : {}),
-            ...(currentTask.error ? { error: currentTask.error } : {}),
-          });
-        }
-        previousWaveTaskIds = currentWaveTaskIds;
-      }
+      const { steps: newSteps, firstTask } = await dispatchPlanWaves({
+        projectId: session.projectId,
+        sessionId: session.sessionId,
+        parentMessageId: parentMessage.id,
+        resultMessageId: result.messageId,
+        planTaskId: planTask.taskId,
+        operations,
+      });
+      if (firstTask) result.task = firstTask;
 
       const effectiveScope: PlanScope | undefined =
         intent.planScope || (prevPausedMaster?.metadata?.planScope as PlanScope | undefined);
@@ -388,50 +410,15 @@ export async function dispatchApprovedIntent(
       },
       idempotencyKey: `chat:${session.sessionId}:${result.messageId}:master_plan`,
     });
-    const waves = partitionPlanWaves(session.projectId, operations);
-    const planSteps: PlanStepRecord[] = [];
-    let previousWaveTaskIds: string[] = [];
-
-    for (const wave of waves) {
-      const currentWaveTaskIds: string[] = [];
-      for (const { index, operation } of wave) {
-        const task = await taskDispatcher.dispatch({
-          projectId: session.projectId,
-          toolName: operation.tool,
-          parentTaskId: planTask.taskId,
-          input: {
-            ...(operation.params || {}),
-            projectId: session.projectId,
-            __chatContext: {
-              sessionId: session.sessionId,
-              messageId: parentMessage.id,
-              planStepIndex: index,
-            },
-          },
-          idempotencyKey: `chat:${session.sessionId}:${result.messageId}:${index}`,
-          ...(previousWaveTaskIds.length > 0 ? { dependsOnTaskIds: [...previousWaveTaskIds] } : {}),
-        });
-        const currentTask = taskStore.getTask(task.taskId) || task;
-        currentWaveTaskIds.push(currentTask.taskId);
-        if (index === 0) result.task = currentTask;
-        const descriptor = buildPlanStepDescriptor(currentTask.toolName, (operation.params || {}) as Record<string, any>);
-        planSteps.push({
-          stepIndex: index,
-          taskId: currentTask.taskId,
-          tool: currentTask.toolName,
-          title: operation.title || currentTask.toolName,
-          status: currentTask.status,
-          phaseId: descriptor.phaseId,
-          phaseTitle: descriptor.phaseTitle,
-          gate: descriptor.gate,
-          artifactRef: descriptor.artifactRef,
-          ...(currentTask.progress ? { progress: currentTask.progress } : {}),
-          ...(currentTask.durationMs !== undefined ? { durationMs: currentTask.durationMs } : {}),
-          ...(currentTask.error ? { error: currentTask.error } : {}),
-        });
-      }
-      previousWaveTaskIds = currentWaveTaskIds;
-    }
+    const { steps: planSteps, firstTask } = await dispatchPlanWaves({
+      projectId: session.projectId,
+      sessionId: session.sessionId,
+      parentMessageId: parentMessage.id,
+      resultMessageId: result.messageId,
+      planTaskId: planTask.taskId,
+      operations,
+    });
+    if (firstTask) result.task = firstTask;
 
     const hydratedPlanSteps = hydratePlanSteps(planSteps);
     const aggregate = computePlanAggregate(hydratedPlanSteps);

@@ -1,17 +1,17 @@
 /**
- * director/director-stream.ts
+ * director/turn/stream.ts
  * 流式执行器：驱动 LLM 流、捕获 emit_director_intent、静默自愈与兜底裁决。
  * 通过注入的 resolveTurnIntent / repairInvalidIntentCall 回调访问宿主 Agent，本模块不持有会话状态。
  */
 
 import type { Agent } from '@mastra/core/agent';
 import type { CoreMessage } from 'ai';
-import { streamAgentWithCompat } from '../llm/compat/streamAgent.js';
-import { JsonStreamStringExtractor } from '../utils/JsonStreamStringExtractor.js';
+import { streamAgentWithCompat } from '../../llm/compat/streamAgent.js';
+import { JsonStreamStringExtractor } from '../../utils/JsonStreamStringExtractor.js';
 import {
   EMIT_DIRECTOR_INTENT_TOOL_NAME,
-} from './intent.js';
-import type { SessionActionIntent } from './types.js';
+} from '../intent/intent.js';
+import type { SessionActionIntent } from '../types.js';
 
 export interface TurnIntentContext {
   isSystemTrigger: boolean;
@@ -36,18 +36,23 @@ export interface StreamOutcome<TIntent> {
   streamedOutputSource: 'text' | 'tool' | null;
 }
 
-export async function consumeStreamAndResolveIntent<TIntent>(params: {
+export interface ConsumeStreamParams<TIntent = any> {
   agent: Agent;
   workingMessages: CoreMessage[];
   tools: Record<string, any> | undefined;
   isSystemTrigger: boolean;
-  sessionId: string;
   abortSignal?: AbortSignal;
   onTextChunk?: (chunk: string) => void;
   resolveTurnIntent: (args: any) => any;
-  repairInvalidIntentCall: (ctx: StreamRepairContext) => Promise<{ intent: TIntent; reply?: string } | null>;
   pendingNote?: string;
-}): Promise<StreamOutcome<TIntent>> {
+}
+
+export async function consumeStreamAndResolveIntent<TIntent>(
+  params: ConsumeStreamParams<TIntent> & {
+    sessionId: string;
+    repairInvalidIntentCall: (ctx: StreamRepairContext) => Promise<{ intent: TIntent; reply?: string } | null>;
+  }
+): Promise<StreamOutcome<TIntent>> {
   const {
     agent,
     workingMessages,

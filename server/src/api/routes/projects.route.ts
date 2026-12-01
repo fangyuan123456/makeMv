@@ -5,7 +5,7 @@
 
 import { Router, type RequestHandler } from 'express';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
-import { pauseActiveMasterPlanForProject } from '../../director/plan-orchestrator.js';
+import { pauseActiveMasterPlanForProject } from '../../director/plan/plan-orchestrator.js';
 import { getProjectSnapshot } from '../services/project-read.service.js';
 import {
   getStoryboardCanvas,

@@ -6,7 +6,7 @@ import {
 } from '../../tools/film-production/index.js';
 import { imageUpscaleTool } from '../../tools/media/index.js';
 import { taskDispatcher, taskStore } from '../../task-engine/index.js';
-import { buildPlanStepDescriptor } from '../session-store.js';
+import { buildPlanStepDescriptor } from '../plan/plan-steps.js';
 import type { AgentFocusContext, PlanStepRecord, SubmittableToolSpec } from '../types.js';
 import type { VisionImageRef } from '../../llm/vision-perception.js';
 import type { ProjectStaleMap } from '../../project-store/freshness.js';
@@ -120,9 +120,9 @@ export function lookdevCapabilities(): SubmittableToolSpec[] {
 import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { computeProjectStaleMap } from '../../project-store/freshness.js';
 import type { ImageUpscaleMeta } from '../../project-store/contracts/film-production/lookdev.js';
-import { getTaskHealthSnapshot } from '../context.js';
+import { getTaskHealthSnapshot } from '../session/task-health.js';
 
-export function getActiveEntityUpscale(entity: any): ImageUpscaleMeta | undefined {
+function getActiveEntityUpscale(entity: any): ImageUpscaleMeta | undefined {
   if (!entity?.imageUrl || !Array.isArray(entity.versions) || entity.versions.length === 0) {
     return undefined;
   }
@@ -147,7 +147,7 @@ function summarizeVisualSpec(entity: any): string {
   return raw.length > 150 ? `${raw.slice(0, 150)}...` : raw;
 }
 
-export function getLookdevContext(projectId: string) {
+function getLookdevContext(projectId: string) {
   const store = ProjectStore.getInstance();
   const project = store.getProject(projectId) as any;
   const entities = (store.getArtifact(projectId, 'lookdev_entities') as any) || project?.entities || {};
@@ -296,7 +296,6 @@ export async function expandNextEntityStep(params: {
     status: specLive.status,
     phaseId: specDesc.phaseId,
     phaseTitle: specDesc.phaseTitle,
-    gate: specDesc.gate,
     artifactRef: specDesc.artifactRef,
   }];
   if (stopAfter === 'film.entity_spec') return expandedSteps;
@@ -329,7 +328,6 @@ export async function expandNextEntityStep(params: {
     status: lookdevLive.status,
     phaseId: lookdevDesc.phaseId,
     phaseTitle: lookdevDesc.phaseTitle,
-    gate: lookdevDesc.gate,
     artifactRef: lookdevDesc.artifactRef,
   });
   return expandedSteps;

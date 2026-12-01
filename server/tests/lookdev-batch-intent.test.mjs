@@ -123,7 +123,7 @@ test('asset modification intent accepts deleting an item', async () => {
 });
 
 test('one Plan approval dispatches all operations bound to a single parent message with planSteps', async () => {
-  const { dispatchApprovedIntent } = await import('../dist/director/plan-orchestrator.js');
+  const { dispatchApprovedIntent } = await import('../dist/director/plan/plan-orchestrator.js');
   const { taskDispatcher, taskStore } = await import('../dist/task-engine/index.js');
   const originalDispatch = taskDispatcher.dispatch;
   const originalGetTask = taskStore.getTask;

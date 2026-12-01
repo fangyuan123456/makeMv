@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { gameAssemblyTool, gameCompileStoryTool, gamePrdTool } from '../../tools/game-assembly/index.js';
 import { taskDispatcher, taskStore } from '../../task-engine/index.js';
-import { buildPlanStepDescriptor } from '../session-store.js';
+import { buildPlanStepDescriptor } from '../plan/plan-steps.js';
 import type { PlanStepRecord, SubmittableToolSpec } from '../types.js';
 
 export function gameAssemblyCapabilities(): SubmittableToolSpec[] {
@@ -43,13 +43,13 @@ import path from 'node:path';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { resolveProjectStorySource } from '../../project-store/story-source.js';
 
-export type GameAssemblyPhase =
+type GameAssemblyPhase =
   | 'READY_FOR_PRD'
   | 'READY_TO_BUILD'
   | 'ASSEMBLED_READY_TO_MODIFY'
   | 'WAITING_FOR_PRD';
 
-export interface GameAssemblyEvaluation {
+interface GameAssemblyEvaluation {
   phase: GameAssemblyPhase;
   hasStorySource: boolean;
   hasPrd: boolean;
@@ -138,7 +138,6 @@ export async function expandGameAssemblyPhaseSteps(params: {
     status: prdLive.status,
     phaseId: prdDesc.phaseId,
     phaseTitle: prdDesc.phaseTitle,
-    gate: prdDesc.gate,
     artifactRef: prdDesc.artifactRef,
   };
   if (stopAfter === 'game.prd') return [prdStep];
@@ -164,7 +163,6 @@ export async function expandGameAssemblyPhaseSteps(params: {
       status: assemblyLive.status,
       phaseId: assemblyDesc.phaseId,
       phaseTitle: assemblyDesc.phaseTitle,
-      gate: assemblyDesc.gate,
       artifactRef: assemblyDesc.artifactRef,
     },
   ];

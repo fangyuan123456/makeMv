@@ -1,25 +1,25 @@
 /**
- * director/director-turn.ts
+ * director/turn/turn.ts
  * 每轮执行编排：装配系统提示词、多模态视口、对话历史与工具，构建本轮临时 Agent。
  * 视口解析 / 提示词装配 / 工具装配均通过注入的 host 回调完成，本模块负责组装顺序。
  */
 
 import { Agent } from '@mastra/core/agent';
 import type { CoreMessage } from 'ai';
-import { LLMProvider } from '../llm/index.js';
+import { LLMProvider } from '../../llm/index.js';
 import {
   buildMultimodalUserContent,
   resolveVisionImages,
   type ResolvedVisionImage,
   type VisionImageRef,
-} from '../llm/vision-perception.js';
-import { config } from '../utils/config.js';
-import { buildWorkingDialogueTurns } from '../llm/compat/streamAgent.js';
-import { renderViewportContextSection } from './context.js';
+} from '../../llm/vision-perception.js';
+import { config } from '../../utils/config.js';
+import { buildWorkingDialogueTurns } from '../../llm/compat/streamAgent.js';
+import { renderViewportContextSection } from './viewport.js';
 import type {
   AgentFocusContext,
   ConversationMessage,
-} from './types.js';
+} from '../types.js';
 
 export interface TurnPrepHost<TIntent> {
   projectId: string;
@@ -37,7 +37,7 @@ export interface TurnPrepHost<TIntent> {
   ): Record<string, any> | undefined;
 }
 
-export async function prepareTurnExecution<TIntent>(params: {
+export interface PrepareTurnParams<TIntent = any> {
   message: string;
   attachments?: Array<{ url: string; name?: string }>;
   focus?: AgentFocusContext;
@@ -45,12 +45,17 @@ export async function prepareTurnExecution<TIntent>(params: {
   effectiveClipId?: string;
   pendingAtStart?: ConversationMessage<TIntent>;
   abortSignal?: AbortSignal;
-  host: TurnPrepHost<TIntent>;
-}): Promise<{
+}
+
+export interface PrepareTurnResult {
   agent: Agent;
   workingMessages: CoreMessage[];
   tools: Record<string, any> | undefined;
-}> {
+}
+
+export async function prepareTurnExecution<TIntent>(
+  params: PrepareTurnParams<TIntent> & { host: TurnPrepHost<TIntent> }
+): Promise<PrepareTurnResult> {
   const {
     message,
     attachments,

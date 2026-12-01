@@ -4,8 +4,8 @@
  * 检查点链由创作的一次授权产生，后续轮次由系统带最新上下文自动识别并直接派发，不再弹卡。
  */
 
-import { AgentSessionStore } from './session-store.js';
-import type { ParsedIntentResult, PlanScope } from './types.js';
+import { AgentSessionStore } from '../session/session-store.js';
+import type { ParsedIntentResult, PlanScope } from '../types.js';
 
 export interface CheckpointDelegate {
   runCheckpointStream(params: {
@@ -23,7 +23,7 @@ export function registerCheckpointDelegate(delegate: CheckpointDelegate): void {
 
 const checkpointsInFlight = new Set<string>();
 
-export function buildCheckpointPrompt(scope: PlanScope, currentStop?: string): string {
+function buildCheckpointPrompt(scope: PlanScope, currentStop?: string): string {
   const nextStop = scope.stopAfter || '';
   const remaining = scope.followUps || [];
   const remainingText = remaining.length > 0 ? remaining.join(' → ') : '（本轮为最后一站）';

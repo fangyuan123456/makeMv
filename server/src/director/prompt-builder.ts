@@ -12,8 +12,8 @@ import { renderGameAssemblyStatusLine, getGameAssemblyPostTaskPrompt } from './d
 import { renderLookdevStatusLine } from './domains/lookdev.js';
 import { renderPlannerStatusLine } from './domains/planner.js';
 import { renderStoryboardStatusLine } from './domains/storyboard.js';
-import { IntentPolicy } from './intent.js';
-import { formatPipelineEntityLabel } from './session-store.js';
+import { IntentPolicy } from './intent/intent.js';
+import { formatPipelineEntityLabel } from './plan/plan-steps.js';
 import type { SubmittableToolSpec } from './types.js';
 
 export interface PipelineStageSpec {
@@ -27,7 +27,7 @@ export interface PipelineStageSpec {
   targetKind?: 'shot' | 'character' | 'location' | 'item' | 'global';
 }
 
-export function renderPipelineSopGuidance(
+function renderPipelineSopGuidance(
   stages: PipelineStageSpec[],
   task: TaskRecord,
   title: string
@@ -53,7 +53,7 @@ ${stageLines.join('\n')}
 2. **[接力推演]**：对照上述 SOP 顺位，严格遵循置底【意图决策漏斗与状态机】自主推演下一步（自发仅推进紧邻单阶段；若全流程已收敛完工则终态自知，以 chat_only 自然收官）。若调用 propose 提出下一步方案，发言（reply）中必须明确声明“方案卡片已生成，请审阅授权”，严禁用“我建议/是否需要”等商量式反问句推卸卡片事实。`;
 }
 
-export function renderDynamicToolsCatalog(specs: SubmittableToolSpec[]): string {
+function renderDynamicToolsCatalog(specs: SubmittableToolSpec[]): string {
   if (!specs || specs.length === 0) return '';
 
   const lines = specs.map((s, index) => {

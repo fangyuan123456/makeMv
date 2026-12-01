@@ -1,14 +1,10 @@
 import type { Agent } from '@mastra/core/agent';
 import type { CoreMessage } from 'ai';
-import { streamAgentWithCompat } from '../llm/compat/streamAgent.js';
-import type { PlanScope, SessionActionIntent, ToolStateValidationResult } from './types.js';
+import { streamAgentWithCompat } from '../../llm/compat/streamAgent.js';
+import type { PlanScope, SessionActionIntent, ToolStateValidationResult } from '../types.js';
 import { compilePlan } from './plan-compile.js';
-import {
-  buildPlanPhasesPreview,
-  buildPlanStepDescriptor,
-  formatPipelineEntityLabel,
-} from './session-store.js';
-import { findStageByTool, isKnownStopTool, PIPELINE_FINAL_STOP, PIPELINE_STOP_TOOLS } from './pipeline-catalog.js';
+import { buildPlanStepDescriptor, formatPipelineEntityLabel } from '../plan/plan-steps.js';
+import { buildPlanPhasesPreview, findStageByTool, isKnownStopTool, PIPELINE_FINAL_STOP, PIPELINE_STOP_TOOLS } from '../plan/pipeline-catalog.js';
 /**
  * agents/runtime/intent/tool.ts
  * 制片意图策略、规则规约与 Mastra Tool 工厂单一事实来源 (SSOT)
@@ -16,7 +12,7 @@ import { findStageByTool, isKnownStopTool, PIPELINE_FINAL_STOP, PIPELINE_STOP_TO
 
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import type { SubmittableToolSpec } from './types.js';
+import type { SubmittableToolSpec } from '../types.js';
 
 export const INTENT_ACTIONS = ['propose', 'modify', 'approve', 'pause_plan', 'resume_plan', 'chat_only'] as const;
 export type IntentActionType = (typeof INTENT_ACTIONS)[number];

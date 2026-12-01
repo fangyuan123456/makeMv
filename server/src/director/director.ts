@@ -3,14 +3,17 @@
  * 唯一全能 AI 总导演会话协调器 (DirectorAgent SSOT)。
  *
  * 本文件只保留协调骨架：会话状态入口 + stream 驱动流 + 可覆写钩子。
- * 六类职责已拆到同目录协作者：
- * - director-route.ts       焦点所属幕解析与入口分发
- * - director-turn.ts        每轮执行编排（提示词/视口/工具/Agent 构建）
- * - director-stream.ts      流式执行与意图捕获/自愈
- * - director-speech.ts      流式文案收口
- * - director-persistence.ts 结果落库
- * - director-intent-gate.ts turn 级意图门禁
- * - director-tools.ts       工具装配
+ * 一轮对话按 turn → intent → plan → session 四段推进，同名子目录即阅读地图：
+ * - turn/    本轮怎么执行：装配(turn)、流式消费(stream)、文案收口(speech)、
+ *            落库(persistence)、入口分发(route)、工具集(tools)、视口上下文(viewport)
+ * - intent/  模型想做什么：意图解析与自愈(intent)、计划编译(plan-compile)、turn 级门禁(gate)
+ * - plan/    要做成什么：工序目录(pipeline-catalog)、计划编排(plan-orchestrator)、检查点(checkpoint-runner)、
+ *            计划步骤纯函数(plan-steps)、意图落地(apply-intent)
+ * - session/ 记忆从哪来：会话存储(session-store)、态势与提案批准(context)、
+ *            任务健康快照(task-health)、任务复盘(summary-runner)
+ * - domains/ 场景特定的可视焦点与工具集（角色定妆/场景/分镜/游戏装配）
+ *
+ * 上层入口只有 stream()：读它一个方法就能看清整条链路，细节再按上表下钻。
  */
 
 import type { Agent } from '@mastra/core/agent';
@@ -27,46 +30,50 @@ import {
 import {
   inspectSessionState,
   approveProposal as approveSavedProposal,
-} from './context.js';
+} from './session/context.js';
 import {
   IntentRepairEngine,
   renderIntentRepairHints,
-} from './intent.js';
+} from './intent/intent.js';
 import {
   assembleDirectorBasePrompt,
   buildDirectorPostTaskPrompt,
   composeFullDirectorPrompt,
 } from './prompt-builder.js';
-import { AgentSessionStore } from './session-store.js';
-import { registerSummaryDelegate } from './summary-runner.js';
-import { registerCheckpointDelegate } from './checkpoint-runner.js';
-import { applyIntent } from './apply-intent.js';
+import { AgentSessionStore } from './session/session-store.js';
+import { registerSummaryDelegate } from './session/summary-runner.js';
+import { registerCheckpointDelegate } from './plan/checkpoint-runner.js';
+import { applyIntent } from './plan/apply-intent.js';
 import {
   DirectorDispatcher,
-} from './director-route.js';
+} from './turn/route.js';
 import {
   prepareTurnExecution as runPrepareTurnExecution,
+  type PrepareTurnParams,
+  type PrepareTurnResult,
   type TurnPrepHost,
-} from './director-turn.js';
+} from './turn/turn.js';
 import {
   consumeStreamAndResolveIntent as runConsumeStream,
-  type StreamRepairContext,
+  type ConsumeStreamParams,
   type StreamOutcome,
+  type StreamRepairContext,
   type TurnIntentContext,
-} from './director-stream.js';
-import { finalizeStreamSpeech as runFinalizeSpeech } from './director-speech.js';
+} from './turn/stream.js';
+import { finalizeStreamSpeech as runFinalizeSpeech, type FinalizeSpeechParams } from './turn/speech.js';
 import {
   persistStreamOutcome as runPersistOutcome,
+  type PersistOutcomeOptions,
   type PersistenceStore,
-} from './director-persistence.js';
-import { resolveTurnIntent as gateTurnIntent } from './director-intent-gate.js';
+} from './turn/persistence.js';
+import { resolveTurnIntent as gateTurnIntent } from './intent/gate.js';
 import {
   buildDefaultTools as assembleDefaultTools,
   getIntentToolSpecs as collectIntentToolSpecs,
   hasPendingProposal as detectPendingProposal,
   resolveEffectiveClipId as lookupEffectiveClipId,
   type ToolsHost,
-} from './director-tools.js';
+} from './turn/tools.js';
 import type {
   ConversationMessage,
   ParsedIntentResult,
@@ -76,9 +83,9 @@ import type {
   SessionActionIntent,
 } from './types.js';
 
-export type { DirectorDispatchOptions } from './director-route.js';
+export type { DirectorDispatchOptions } from './turn/route.js';
 
-export interface DirectorAgentOptions {
+interface DirectorAgentOptions {
   projectId: string;
   sessionId?: string;
   clipId?: string;
@@ -234,19 +241,7 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     }
   }
 
-  private async prepareTurnExecution(params: {
-    message: string;
-    attachments?: Array<{ url: string; name?: string }>;
-    focus?: AgentFocusContext;
-    isSystemTrigger: boolean;
-    effectiveClipId?: string;
-    pendingAtStart?: ConversationMessage<TIntent>;
-    abortSignal?: AbortSignal;
-  }): Promise<{
-    agent: Agent;
-    workingMessages: CoreMessage[];
-    tools: Record<string, any> | undefined;
-  }> {
+  private async prepareTurnExecution(params: PrepareTurnParams<TIntent>): Promise<PrepareTurnResult> {
     const host: TurnPrepHost<TIntent> = {
       projectId: this.projectId,
       sessionId: this.sessionId,
@@ -259,38 +254,20 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     return runPrepareTurnExecution({ ...params, host });
   }
 
-  private async consumeStreamAndResolveIntent(params: {
-    agent: Agent;
-    workingMessages: CoreMessage[];
-    tools: Record<string, any> | undefined;
-    isSystemTrigger: boolean;
-    abortSignal?: AbortSignal;
-    onTextChunk?: (chunk: string) => void;
-    resolveTurnIntent: (args: any) => any;
-    pendingNote?: string;
-  }): Promise<StreamOutcome<TIntent>> {
+  private async consumeStreamAndResolveIntent(
+    params: ConsumeStreamParams<TIntent>
+  ): Promise<StreamOutcome<TIntent>> {
     const repairInvalidIntentCall = (ctx: StreamRepairContext) => this.repairInvalidIntentCall(ctx);
     return runConsumeStream<TIntent>({ ...params, sessionId: this.sessionId, repairInvalidIntentCall });
   }
 
-  private finalizeStreamSpeech(params: {
-    capturedIntent: TIntent | null;
-    fullRawText: string;
-    streamedReplyText: string;
-    rawToolReply: string;
-    streamedOutputSource: 'text' | 'tool' | null;
-    onTextChunk?: (chunk: string) => void;
-  }): string {
+  private finalizeStreamSpeech(params: FinalizeSpeechParams<TIntent>): string {
     return runFinalizeSpeech(params);
   }
 
   private persistStreamOutcome(
     parsed: ParsedIntentResult<TIntent>,
-    opts: {
-      targetMessageId?: string;
-      focusTagFields: Partial<ConversationMessage<TIntent>>;
-      pendingProposalId: string | null;
-    }
+    opts: PersistOutcomeOptions<TIntent>
   ): void {
     const store: PersistenceStore<TIntent> = {
       getMessages: () => this.getMessages(),
@@ -379,7 +356,7 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
 
   /**
    * 将大模型触发的 emit_director_intent 意图识别调用解析为规范的 SessionActionIntent。
-   * turn 级门禁委托 director-intent-gate，客观校验委托 DirectorIntentResolver。
+   * turn 级门禁委托 intent/gate，客观校验委托 DirectorIntentResolver。
    */
   protected resolveDirectorIntent(args: any, turn?: TurnIntentContext): any {
     return gateTurnIntent<TIntent>(args, turn, {

@@ -5,7 +5,7 @@ import {
   shotVideoTool,
 } from '../../tools/film-production/index.js';
 import { taskDispatcher, taskStore } from '../../task-engine/index.js';
-import { buildPlanStepDescriptor } from '../session-store.js';
+import { buildPlanStepDescriptor } from '../plan/plan-steps.js';
 import type { AgentFocusContext, PlanStepRecord, SubmittableToolSpec } from '../types.js';
 import type { VisionImageRef } from '../../llm/vision-perception.js';
 import type { ProjectStaleMap } from '../../project-store/freshness.js';
@@ -62,9 +62,9 @@ export function storyboardCapabilities(clipId: string): SubmittableToolSpec[] {
 import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { getProjectStorySections } from '../../project-store/story-sections.js';
 import { buildBranchContext } from '../../project-store/story-context.js';
-import { getTaskHealthSnapshot } from '../context.js';
+import { getTaskHealthSnapshot } from '../session/task-health.js';
 
-export function resolveShotContinuity(shots: any[], targetShotId?: string) {
+function resolveShotContinuity(shots: any[], targetShotId?: string) {
   if (!Array.isArray(shots) || !targetShotId) {
     return { previousShot: undefined, previousShotMotion: undefined };
   }
@@ -89,7 +89,7 @@ export function resolveShotContinuity(shots: any[], targetShotId?: string) {
   };
 }
 
-export type StoryboardPhase =
+type StoryboardPhase =
   | 'STAGE_0_PENDING' // 视听演绎剧本待生成 (需升级故事剧本为视听演绎剧本)
   | 'STAGE_1_PENDING' // 分镜台本待细化拆解 (已有演绎剧本，待细化拆出镜头)
   | 'STAGE_2_PENDING' // 镜头视听推演与关键帧生图 (已有镜头，待推演或生图)
@@ -314,7 +314,6 @@ export async function expandStoryboardPhaseSteps(params: {
       status: sbLive.status,
       phaseId: sbDesc.phaseId,
       phaseTitle: sbDesc.phaseTitle,
-      gate: sbDesc.gate,
       artifactRef: sbDesc.artifactRef,
     });
   }
@@ -388,7 +387,6 @@ export async function expandNextShotStep(params: {
       status: motionLive.status,
       phaseId: motionDesc.phaseId,
       phaseTitle: motionDesc.phaseTitle,
-      gate: motionDesc.gate,
       artifactRef: motionDesc.artifactRef,
     },
     {
@@ -399,7 +397,6 @@ export async function expandNextShotStep(params: {
       status: videoLive.status,
       phaseId: videoDesc.phaseId,
       phaseTitle: videoDesc.phaseTitle,
-      gate: videoDesc.gate,
       artifactRef: videoDesc.artifactRef,
     },
   ];

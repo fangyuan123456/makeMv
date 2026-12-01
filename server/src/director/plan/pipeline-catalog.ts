@@ -9,10 +9,10 @@ import type {
   PlanPhasePreview,
   PlanPhaseToolSpec,
   PlanStepRecord,
-} from './types.js';
+} from '../types.js';
 
-/** 阶段占位步骤去掉运行期字段后的静态骨架，编排时再补 stepIndex / status / gate */
-export type PipelinePlaceholderSpec = Omit<PlanStepRecord, 'stepIndex' | 'status' | 'gate' | 'phaseId' | 'phaseTitle'>;
+/** 阶段占位步骤去掉运行期字段后的静态骨架，编排时再补 stepIndex / status */
+export type PipelinePlaceholderSpec = Omit<PlanStepRecord, 'stepIndex' | 'status' | 'phaseId' | 'phaseTitle'>;
 
 export interface PipelineStageSpec {
   phaseId: string;
@@ -132,7 +132,7 @@ export function isKnownStopTool(toolName?: string): boolean {
 export const PIPELINE_FINAL_STOP: string =
   lastToolOfPhase(PIPELINE_STAGES[PIPELINE_STAGES.length - 1].endPhase) || '';
 
-export function findStageByEndPhase(endPhase?: PlanEndPhase): PipelineStageSpec | undefined {
+function findStageByEndPhase(endPhase?: PlanEndPhase): PipelineStageSpec | undefined {
   return PIPELINE_STAGES.find((stage) => stage.endPhase === endPhase);
 }
 
@@ -141,7 +141,7 @@ export function stageIndexOfPhase(phaseId?: string): number {
   return idx >= 0 ? idx : -1;
 }
 
-export function stageIndexOfEndPhase(endPhase?: PlanEndPhase): number {
+function stageIndexOfEndPhase(endPhase?: PlanEndPhase): number {
   const stage = findStageByEndPhase(endPhase);
   return stage ? stageIndexOfPhase(stage.phaseId) : -1;
 }
@@ -169,7 +169,6 @@ export function buildTrailingPhasePlaceholders(
     phaseTitle: stage.phaseTitle,
     stepIndex: 0,
     status: 'pending' as const,
-    gate: 'auto' as const,
   }));
 }
 

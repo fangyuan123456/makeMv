@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
-import { AgentSessionStore } from '../src/director/session-store.js';
+import { AgentSessionStore } from '../src/director/session/session-store.js';
 import { DirectorAgent } from '../src/director/director.js';
-import { extractClipIdFromFocus } from '../src/director/director-route.js';
+import { extractClipIdFromFocus } from '../src/director/turn/route.js';
 
 const TEST_PROJECT_ID = `test_router_session_${Date.now()}`;
 

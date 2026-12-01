@@ -4,12 +4,12 @@ import { plannerCapabilities } from '../src/director/domains/planner.js';
 import { lookdevCapabilities } from '../src/director/domains/lookdev.js';
 import { storyboardCapabilities } from '../src/director/domains/storyboard.js';
 import { gameAssemblyCapabilities } from '../src/director/domains/game-assembly.js';
-import { collectCapabilityRegistrationIssues } from '../src/director/director-tools.js';
+import { collectCapabilityRegistrationIssues } from '../src/director/turn/tools.js';
 import {
   findStageByTool,
   isKnownStopTool,
   PIPELINE_FINAL_STOP,
-} from '../src/director/pipeline-catalog.js';
+} from '../src/director/plan/pipeline-catalog.js';
 import type { SubmittableToolSpec } from '../src/director/types.js';
 
 function allCapabilities(): SubmittableToolSpec[] {

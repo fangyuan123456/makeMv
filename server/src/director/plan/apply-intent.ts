@@ -9,7 +9,7 @@
  * - summary：无额外效果，任务复盘结果由 stream 内部落库
  */
 
-import type { ParsedIntentResult } from './types.js';
+import type { ParsedIntentResult } from '../types.js';
 import {
   dispatchApprovedIntent,
   pauseMasterPlan,
@@ -17,7 +17,7 @@ import {
   type IntentDispatchSession,
 } from './plan-orchestrator.js';
 
-export type IntentOrigin = 'user' | 'checkpoint' | 'summary';
+type IntentOrigin = 'user' | 'checkpoint' | 'summary';
 
 export interface ApplyIntentContext {
   projectId: string;

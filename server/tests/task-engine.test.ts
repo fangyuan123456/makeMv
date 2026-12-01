@@ -14,7 +14,7 @@ import {
 } from '../src/task-engine/index.js';
 import { BaseTaskTool } from '../src/tools/base/task-tool.js';
 import { getProjectDir } from '../src/project-store/artifact-fs.js';
-import { AgentSessionStore } from '../src/director/session-store.js';
+import { AgentSessionStore } from '../src/director/session/session-store.js';
 
 // 用于测试的轻量模拟工具
 class MockTool extends BaseTaskTool<{ value: number }, { result: number }> {

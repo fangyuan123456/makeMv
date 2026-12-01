@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Agent } from '@mastra/core/agent';
 import { MockLanguageModelV1, simulateReadableStream } from 'ai/test';
-import { createIntentTools } from '../dist/director/intent.js';
+import { createIntentTools } from '../dist/director/intent/intent.js';
 import { streamAgentWithCompat } from '../dist/llm/compat/streamAgent.js';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { LLMProvider } from '../dist/llm/provider.js';

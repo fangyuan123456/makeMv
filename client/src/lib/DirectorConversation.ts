@@ -48,7 +48,6 @@ export interface PlanStepRecord {
   error?: string;
   phaseId?: string;
   phaseTitle?: string;
-  gate?: 'auto' | 'approval';
   summaryText?: string;
   artifactRef?: PlanStepArtifactRef;
 }

@@ -1,12 +1,12 @@
 /**
- * director/director-route.ts
+ * director/turn/route.ts
  * 流式调度分发：提取焦点 clipId、协调计划启停。
  * 单 agent 架构下不再有「转交给某组导演」的领域标签，只解析焦点所属幕。
  */
 
-import { AgentSessionStore } from './session-store.js';
-import { applyIntent } from './apply-intent.js';
-import type { AgentFocusContext, ParsedIntentResult } from './types.js';
+import { AgentSessionStore } from '../session/session-store.js';
+import { applyIntent } from '../plan/apply-intent.js';
+import type { AgentFocusContext, ParsedIntentResult } from '../types.js';
 
 export interface DirectorDispatchOptions {
   projectId: string;
@@ -37,7 +37,7 @@ export class DirectorDispatcher {
     options: DirectorDispatchOptions
   ): Promise<ParsedIntentResult> {
     // 动态取 DirectorAgent 打破循环：director.ts 顶层引用本模块的 dispatchStream。
-    const { DirectorAgent } = await import('./director.js');
+    const { DirectorAgent } = await import('../director.js');
 
     const sessionId = options.sessionId || AgentSessionStore.UNIFIED_SESSION_ID;
     const store = new AgentSessionStore(options.projectId, sessionId);

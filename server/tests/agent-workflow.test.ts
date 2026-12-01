@@ -4,16 +4,16 @@ import fs from 'node:fs';
 import { z } from 'zod';
 import { DirectorAgent } from '../src/director/director.js';
 import { evaluateGameAssemblyPhase } from '../src/director/domains/game-assembly.js';
-import { mergeStreamedAndToolReply } from '../src/director/context.js';
-import { createIntentTools, DirectorIntentResolver } from '../src/director/intent.js';
-import { compilePlan } from '../src/director/plan-compile.js';
+import { mergeStreamedAndToolReply } from '../src/director/turn/speech.js';
+import { createIntentTools, DirectorIntentResolver } from '../src/director/intent/intent.js';
+import { compilePlan } from '../src/director/intent/plan-compile.js';
 import { JsonStreamStringExtractor } from '../src/utils/JsonStreamStringExtractor.js';
 import {
   advanceMasterPlanIfNeeded,
   buildTrailingPhasePlaceholders,
   dispatchApprovedIntent,
-} from '../src/director/plan-orchestrator.js';
-import { buildPlanPhasesPreview } from '../src/director/pipeline-catalog.js';
+} from '../src/director/plan/plan-orchestrator.js';
+import { buildPlanPhasesPreview } from '../src/director/plan/pipeline-catalog.js';
 import { taskDispatcher, taskStore, taskToolRegistry } from '../src/task-engine/index.js';
 import { BaseTaskTool } from '../src/tools/base/task-tool.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
@@ -21,12 +21,11 @@ import { mergeExtractedEntities } from '../src/project-store/entity-preservation
 import { getProjectDir } from '../src/project-store/artifact-fs.js';
 import {
   ensurePlanSummary,
-  hydratePlanSteps,
-  isPlanStepTerminal,
   registerSummaryDelegate,
   summaryEvents,
-} from '../src/director/summary-runner.js';
-import { AgentSessionStore } from '../src/director/session-store.js';
+} from '../src/director/session/summary-runner.js';
+import { hydratePlanSteps, isPlanStepTerminal } from '../src/director/plan/plan-steps.js';
+import { AgentSessionStore } from '../src/director/session/session-store.js';
 import { applyCharacterPoseConstraint } from '../src/tools/film-production/lookdev-tool/character/prompt.js';
 import { renderLookdevTarget } from '../src/tools/film-production/lookdev-tool/render.js';
 import { MediaProviderFactory } from '../src/media/providers/MediaProviderFactory.js';

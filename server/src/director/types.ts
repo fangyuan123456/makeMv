@@ -29,7 +29,6 @@ export interface PlanStepRecord {
   error?: string;
   phaseId?: string;
   phaseTitle?: string;
-  gate?: 'auto' | 'approval';
   summaryText?: string;
   artifactRef?: PlanStepArtifactRef;
 }
@@ -39,7 +38,7 @@ export interface ChatImageAttachment {
   name?: string;
 }
 
-export type StudioActiveTab = 'planner' | 'visual' | 'game';
+type StudioActiveTab = 'planner' | 'visual' | 'game';
 
 export interface ConversationMessage<TIntent = any> {
   id: string;
@@ -81,7 +80,7 @@ export interface ParsedIntentResult<TIntent = any> {
   dispatchError?: string;
 }
 
-export interface AgentFocusTarget {
+interface AgentFocusTarget {
   /** 目标类别标识，如 'shot' | 'character' | 'location' | 'item' | 'prd_node' */
   kind: string;
   /** 目标唯一标识，如 'c1-01' | 'char_ailin' | 'I_c1' */
@@ -116,7 +115,7 @@ export interface AgentStreamOptions<TIntent = any> {
 
 import type { z } from 'zod';
 
-export interface ToolStateValidationContext {
+interface ToolStateValidationContext {
   projectId: string;
   clipId?: string;
   allowPendingUpstream: boolean;

@@ -1,11 +1,12 @@
-import { taskStore } from '../task-engine/index.js';
-import type { TaskRecord } from '../task-engine/types.js';
-import { AgentSessionStore, computePlanAggregate, resolvePlanStopTool } from './session-store.js';
+import { taskStore } from '../../task-engine/index.js';
+import type { TaskRecord } from '../../task-engine/types.js';
+import { AgentSessionStore } from './session-store.js';
+import { computePlanAggregate, hydratePlanSteps, isPlanStepTerminal, resolvePlanStopTool } from '../plan/plan-steps.js';
 import type {
   AgentFocusContext,
   ConversationMessage,
   PlanStepRecord,
-} from './types.js';
+} from '../types.js';
 
 export interface SummaryStreamEvent {
   projectId: string;
@@ -121,7 +122,7 @@ export interface PlanSummaryStepInput {
   error?: string;
 }
 
-export function buildPostPlanPrompt(
+function buildPostPlanPrompt(
   planTitle: string,
   steps: PlanSummaryStepInput[],
   options?: {
@@ -171,7 +172,7 @@ ${lines.join('\n')}
 ${actionRule}`;
 }
 
-export function buildPlanSummaryFallback(
+function buildPlanSummaryFallback(
   planTitle: string,
   steps: PlanSummaryStepInput[]
 ): string {
@@ -227,62 +228,11 @@ export function registerSummaryDelegate(delegate: SummaryDelegate): void {
 
 async function resolveSummaryDelegate(): Promise<SummaryDelegate | null> {
   if (activeSummaryDelegate) return activeSummaryDelegate;
-  await import('./director.js');
+  await import('../director.js');
   return activeSummaryDelegate;
 }
 
 const summariesInFlight = new Set<string>();
-
-function isPlaceholderTaskId(taskId?: string): boolean {
-  return Boolean(taskId && taskId.startsWith('pending_phase_'));
-}
-
-/**
- * 是否仍在等待服务重启自动重跑。口径必须与 TaskStore.listRestartRecoverableTasks 一致：
- * recoveryAttempts 已达上限的任务不会再被恢复，应按真实状态视为终态，否则复盘会永远卡在 pending。
- */
-function isRestartPending(live: TaskRecord): boolean {
-  return live.recovery === 'restart' && (live.recoveryAttempts || 0) < 1;
-}
-
-export function isPlanStepTerminal(status?: string, taskId?: string): boolean {
-  if (status !== 'completed' && status !== 'failed' && status !== 'cancelled') {
-    return false;
-  }
-  if (!taskId) return true;
-  const live = taskStore.getLatestTask(taskId) || taskStore.getTask(taskId);
-  if (!live) return true;
-  if (isRestartPending(live)) return false;
-  if (live.taskId !== taskId) {
-    return live.status === 'completed' || live.status === 'failed' || live.status === 'cancelled';
-  }
-  return true;
-}
-
-export function hydratePlanSteps(
-  planSteps: PlanStepRecord[],
-  masterPlanStopped: boolean = false
-): PlanStepRecord[] {
-  return planSteps.map((step) => {
-    if (isPlaceholderTaskId(step.taskId)) {
-      return {
-        ...step,
-        status: masterPlanStopped ? ('cancelled' as const) : (step.status || ('pending' as const)),
-      };
-    }
-    const live = taskStore.getLatestTask(step.taskId) || taskStore.getTask(step.taskId);
-    if (!live) return step;
-    const effectiveStatus = isRestartPending(live) ? 'pending' : live.status;
-    return {
-      ...step,
-      taskId: live.taskId,
-      status: effectiveStatus,
-      progress: live.progress ?? step.progress,
-      durationMs: live.durationMs ?? step.durationMs,
-      error: live.error ?? step.error,
-    };
-  });
-}
 
 function getMessageInStore(
   projectId: string,

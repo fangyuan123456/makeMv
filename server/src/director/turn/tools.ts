@@ -1,25 +1,25 @@
 /**
- * director/director-tools.ts
+ * director/turn/tools.ts
  * 每轮工具装配：按项目实际产出决定 storyboard 能力是否可用，按计划状态裁剪意图动作集合。
  * 数据访问通过注入的 host 完成，便于测试覆写 getIntentToolSpecs。
  */
 
-import { resolveProjectStorySource } from '../project-store/story-source.js';
-import { createSkillTools } from '../skills/index.js';
+import { resolveProjectStorySource } from '../../project-store/story-source.js';
+import { createSkillTools } from '../../skills/index.js';
 import {
   createIntentTools,
-} from './intent.js';
-import { plannerCapabilities } from './domains/planner.js';
-import { lookdevCapabilities } from './domains/lookdev.js';
-import { storyboardCapabilities } from './domains/storyboard.js';
-import { gameAssemblyCapabilities } from './domains/game-assembly.js';
+} from '../intent/intent.js';
+import { plannerCapabilities } from '../domains/planner.js';
+import { lookdevCapabilities } from '../domains/lookdev.js';
+import { storyboardCapabilities } from '../domains/storyboard.js';
+import { gameAssemblyCapabilities } from '../domains/game-assembly.js';
 import {
   isKnownStopTool,
   registeredStageOf,
-} from './pipeline-catalog.js';
-import type { ConversationMessage, SubmittableToolSpec } from './types.js';
+} from '../plan/pipeline-catalog.js';
+import type { ConversationMessage, SubmittableToolSpec } from '../types.js';
 
-export interface EffectiveClipHost {
+interface EffectiveClipHost {
   resolveEffectiveClipId(): string;
 }
 
@@ -70,7 +70,7 @@ export function collectCapabilityRegistrationIssues(specs: SubmittableToolSpec[]
   return issues;
 }
 
-export function auditCapabilityRegistration(specs: SubmittableToolSpec[]): void {
+function auditCapabilityRegistration(specs: SubmittableToolSpec[]): void {
   for (const issue of collectCapabilityRegistrationIssues(specs)) {
     console.warn(`[director] ${issue}`);
   }
