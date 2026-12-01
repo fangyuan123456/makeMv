@@ -392,6 +392,11 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
           isExecutionMode && (hasRunning || hasFailed || (nodes.length === 1 && !allDone));
         const isPhaseExpanded = phaseOverrides[phase.phaseId] ?? defaultPhaseExpanded;
 
+        // 定妆分组：清单产出入实体前只是占位，出了实体才成为可折叠的父节点
+        const lookdevGroupKey = `lookdev-group:${phase.phaseId}`;
+        const hasLookdevEntities = Boolean(phase.entities && phase.entities.length > 0);
+        const isLookdevGroupExpanded = subOverrides[lookdevGroupKey] ?? true;
+
         return (
           <div key={phase.phaseId} className="bg-white">
             {/* Level 1: 阶段行 */}
@@ -641,24 +646,39 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
             {/* 定妆阶段：清单提取之后，按实体列「提示词 / 生图」；未提取时占位 */}
             {isPhaseExpanded && phase.phaseId === 'phase_lookdev' && (
               <div className="border-t border-slate-100 bg-slate-50/40">
-                <div className="pl-5 pr-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <div
+                  onClick={() => {
+                    if (hasLookdevEntities) {
+                      setSubOverrides((prev) => ({ ...prev, [lookdevGroupKey]: !isLookdevGroupExpanded }));
+                    }
+                  }}
+                  className={`pl-5 pr-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] ${
+                    hasLookdevEntities ? 'cursor-pointer' : ''
+                  }`}
+                >
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="w-3 shrink-0" />
+                    {hasLookdevEntities ? (
+                      <span className="text-[9px] text-slate-400 shrink-0 w-3 text-center">
+                        {isLookdevGroupExpanded ? '▼' : '▶'}
+                      </span>
+                    ) : (
+                      <span className="w-3 shrink-0" />
+                    )}
                     <span className="font-medium text-slate-700">定妆</span>
                   </div>
-                  {(!phase.entities || phase.entities.length === 0) ? (
+                  {!phase.entities || phase.entities.length === 0 ? (
                     <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">
                       待资产清单完成后按实体展开
                     </span>
-                  ) : (
+                  ) : phase.entities.length > 1 ? (
                     <span className="text-[10px] font-mono text-slate-400">
                       {phase.entities.reduce((n, e) => n + e.steps.filter((s) => s.status === 'completed').length, 0)}/
                       {phase.entities.reduce((n, e) => n + e.steps.length, 0)}
                     </span>
-                  )}
+                  ) : null}
                 </div>
-                {phase.entities && phase.entities.length > 0 && (
-                  <div className="divide-y divide-slate-100">
+                {hasLookdevEntities && isLookdevGroupExpanded && phase.entities && (
+                  <div className="ml-8 pl-2 border-l border-slate-200 divide-y divide-slate-100">
                     {phase.entities.map((entity) => {
                       const entityKey = `entity:${entity.entityKey}`;
                       const entityStatus = summarizeStatus(entity.steps);
@@ -672,7 +692,7 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
                       if (entity.steps.length === 1) {
                         const only = entity.steps[0];
                         return (
-                          <div key={entityKey} className="pl-5 pr-2.5 py-0.5">
+                          <div key={entityKey} className="pr-2.5 py-0.5">
                             {renderLeafStep(
                               only,
                               only.tool === 'film.entity_spec'
@@ -686,7 +706,7 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
                       }
 
                       return (
-                        <div key={entityKey} className="pl-5 pr-2.5 py-1.5">
+                        <div key={entityKey} className="pr-2.5 py-1.5">
                           <div
                             onClick={() => setSubOverrides((prev) => ({ ...prev, [entityKey]: !isEntityExpanded }))}
                             className="flex items-center justify-between gap-2 text-[11px] cursor-pointer"
