@@ -139,7 +139,7 @@ export function computePlanAggregate(steps: PlanStepRecord[]): {
   };
 }
 
-function isPlaceholderTaskId(taskId?: string): boolean {
+export function isPlaceholderTaskId(taskId?: string): boolean {
   return Boolean(taskId && taskId.startsWith('pending_phase_'));
 }
 
