@@ -5,7 +5,6 @@ import type {
   AgentFocusContext,
   ConversationMessage,
   PlanStepRecord,
-  RoutedAgentRole,
 } from './types.js';
 
 export interface SummaryStreamEvent {
@@ -214,7 +213,6 @@ export interface SummaryDelegate {
     clipId?: string;
     message: string;
     targetMessageId: string;
-    routedAgent?: RoutedAgentRole;
     focus?: AgentFocusContext;
     onTextChunk: (chunk: string) => void;
   }): Promise<void>;
@@ -348,7 +346,6 @@ export async function ensureSingleTaskSummary(task: TaskRecord): Promise<void> {
         message.taskTitle || task.toolName
       ),
       targetMessageId: message.id,
-      routedAgent: message.routedAgent,
       focus: focusTarget ? { location: context.sessionId, target: focusTarget } : undefined,
       onTextChunk: (chunk) => summaryEvents.append(task.projectId, context.sessionId, message.id, chunk),
     });
@@ -437,7 +434,6 @@ export async function ensurePlanSummary(
         }
       ),
       targetMessageId: message.id,
-      routedAgent: message.routedAgent,
       onTextChunk: (chunk) => summaryEvents.append(projectId, sessionId, message.id, chunk),
     });
 

@@ -19,7 +19,6 @@ import { renderViewportContextSection } from './context.js';
 import type {
   AgentFocusContext,
   ConversationMessage,
-  RoutedAgentRole,
 } from './types.js';
 
 export interface TurnPrepHost<TIntent> {
@@ -43,7 +42,6 @@ export async function prepareTurnExecution<TIntent>(params: {
   attachments?: Array<{ url: string; name?: string }>;
   focus?: AgentFocusContext;
   isSystemTrigger: boolean;
-  effectiveRole: RoutedAgentRole;
   effectiveClipId?: string;
   pendingAtStart?: ConversationMessage<TIntent>;
   abortSignal?: AbortSignal;

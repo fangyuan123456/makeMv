@@ -19,7 +19,7 @@ export function persistStreamOutcome<TIntent>(
   parsed: ParsedIntentResult<TIntent>,
   opts: {
     targetMessageId?: string;
-    routeTagFields: Partial<ConversationMessage<TIntent>>;
+    focusTagFields: Partial<ConversationMessage<TIntent>>;
     pendingProposalId: string | null;
   },
   store: PersistenceStore<TIntent>
@@ -104,7 +104,7 @@ export function persistStreamOutcome<TIntent>(
   const savedEntry = store.appendMessage({
     role: 'assistant',
     content: parsed.cleanText,
-    ...opts.routeTagFields,
+    ...opts.focusTagFields,
     leadInSpeech: isApprove ? parsed.cleanText : undefined,
     proposal: parsed.intent || undefined,
     proposalResolved: isApprove,

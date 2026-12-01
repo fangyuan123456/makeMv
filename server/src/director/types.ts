@@ -39,16 +39,12 @@ export interface ChatImageAttachment {
   name?: string;
 }
 
-export type RoutedAgentRole = 'planner' | 'lookdev' | 'storyboard' | 'game' | 'router' | 'generic';
-
 export type StudioActiveTab = 'planner' | 'visual' | 'game';
 
 export interface ConversationMessage<TIntent = any> {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
-  /** 单轨会话中该消息归属的专职/路由机器人角色 */
-  routedAgent?: RoutedAgentRole;
   /** 分幕分镜二级精确打标：所属分幕 ID */
   clipId?: string;
   /** 开跑前言对白（方案锁定、授权开跑时的前置说明，与卡片上方对白绑定） */
@@ -80,14 +76,7 @@ export interface ParsedIntentResult<TIntent = any> {
   intent: TIntent | null;
   controlAction?: 'pause_plan' | 'resume_plan';
   messageId?: string;
-  routedAgent?: RoutedAgentRole;
   clipId?: string;
-  handoffTo?: {
-    targetAgent: RoutedAgentRole;
-    clipId?: string;
-    reason: string;
-    rewrittenQuery?: string;
-  };
   task?: import('../task-engine/types.js').TaskRecord;
   dispatchError?: string;
 }
@@ -116,7 +105,6 @@ export interface AgentStreamOptions<TIntent = any> {
   message: string;
   attachments?: ChatImageAttachment[];
   focus?: AgentFocusContext;
-  routedAgent?: RoutedAgentRole;
   clipId?: string;
   skipUserMessagePersist?: boolean;
   isSystemTrigger?: boolean;

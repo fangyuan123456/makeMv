@@ -4,7 +4,7 @@
  *
  * 本文件只保留协调骨架：会话状态入口 + stream 驱动流 + 可覆写钩子。
  * 六类职责已拆到同目录协作者：
- * - director-route.ts       路由标签推导与入口分发
+ * - director-route.ts       焦点所属幕解析与入口分发
  * - director-turn.ts        每轮执行编排（提示词/视口/工具/Agent 构建）
  * - director-stream.ts      流式执行与意图捕获/自愈
  * - director-speech.ts      流式文案收口
@@ -72,7 +72,6 @@ import type {
   ParsedIntentResult,
   AgentStreamOptions,
   AgentFocusContext,
-  RoutedAgentRole,
   SubmittableToolSpec,
   SessionActionIntent,
 } from './types.js';
@@ -107,14 +106,6 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     return this.sessionStore.getMessages();
   }
 
-  /**
-   * 单 agent 会话：路由标签只用于消息来源徽章与视口上下文，
-   * 不再按 sessionId 分派到不同 agent，也不按标签过滤历史。
-   */
-  public resolveAgentRole(explicitRole?: RoutedAgentRole): RoutedAgentRole {
-    return explicitRole || 'generic';
-  }
-
   public resolveClipId(explicitClipId?: string): string | undefined {
     return explicitClipId || (this.clipId?.trim() || undefined);
   }
@@ -147,10 +138,8 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
    */
   public async stream(options: AgentStreamOptions<TIntent>): Promise<ParsedIntentResult<TIntent>> {
     const { message, attachments, focus, isSystemTrigger, abortSignal, onTextChunk, onError } = options;
-    const effectiveRole = this.resolveAgentRole(options.routedAgent);
     const effectiveClipId = this.resolveClipId(options.clipId);
-    const routeTagFields = {
-      ...(effectiveRole !== 'generic' ? { routedAgent: effectiveRole } : {}),
+    const focusTagFields = {
       ...(effectiveClipId ? { clipId: effectiveClipId } : {}),
     };
 
@@ -168,7 +157,7 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
       this.appendMessage({
         role: 'user',
         content: message,
-        ...routeTagFields,
+        ...focusTagFields,
         ...(attachments?.length ? { attachments } : {}),
       });
     }
@@ -179,7 +168,6 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
         attachments,
         focus,
         isSystemTrigger: Boolean(isSystemTrigger),
-        effectiveRole,
         effectiveClipId,
         pendingAtStart,
         abortSignal,
@@ -214,13 +202,12 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
         cleanText: effectiveText,
         intent: visibleIntent,
         ...(isControlAction ? { controlAction: rawAction } : {}),
-        routedAgent: effectiveRole,
         ...(effectiveClipId ? { clipId: effectiveClipId } : {}),
       };
 
       this.persistStreamOutcome(parsed, {
         targetMessageId: options.targetMessageId,
-        routeTagFields,
+        focusTagFields,
         pendingProposalId: turn.pendingProposalId,
       });
 
@@ -252,7 +239,6 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     attachments?: Array<{ url: string; name?: string }>;
     focus?: AgentFocusContext;
     isSystemTrigger: boolean;
-    effectiveRole: RoutedAgentRole;
     effectiveClipId?: string;
     pendingAtStart?: ConversationMessage<TIntent>;
     abortSignal?: AbortSignal;
@@ -302,7 +288,7 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     parsed: ParsedIntentResult<TIntent>,
     opts: {
       targetMessageId?: string;
-      routeTagFields: Partial<ConversationMessage<TIntent>>;
+      focusTagFields: Partial<ConversationMessage<TIntent>>;
       pendingProposalId: string | null;
     }
   ): void {
@@ -485,7 +471,6 @@ registerSummaryDelegate({
       message: params.message,
       isSystemTrigger: true,
       targetMessageId: params.targetMessageId,
-      routedAgent: params.routedAgent,
       clipId: params.clipId,
       focus: params.focus,
       onTextChunk: params.onTextChunk,

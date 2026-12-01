@@ -1131,7 +1131,7 @@ test('failed masterPlan summary proposal inherits planScope and remaining planPh
           ],
         },
       },
-      { targetMessageId: msg.id, routeTagFields: { routedAgent: 'director' }, pendingProposalId: null }
+      { targetMessageId: msg.id, focusTagFields: {}, pendingProposalId: null }
     );
 
     const updated = agent.getMessages().find((m) => m.id === msg.id);

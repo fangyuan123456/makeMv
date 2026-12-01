@@ -13,56 +13,28 @@ function cleanupTestProject() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-test('AgentSessionStore supports unified director timeline and route-based projection', () => {
+test('AgentSessionStore 单轨时间线：所有轮次进同一条流，不按领域标签分流', () => {
   cleanupTestProject();
   try {
     const store = new AgentSessionStore(TEST_PROJECT_ID, AgentSessionStore.UNIFIED_SESSION_ID);
 
-    store.appendMessage({
-      role: 'user',
-      content: '写一个赛博朋克剧本',
-      routedAgent: 'planner',
-      executionMode: 'manual',
-    });
-    store.appendMessage({
-      role: 'assistant',
-      content: '剧本提案已准备',
-      routedAgent: 'planner',
-      executionMode: 'manual',
-    });
-    store.appendMessage({
-      role: 'user',
-      content: '给主角艾琳出定妆照',
-      routedAgent: 'lookdev',
-      executionMode: 'manual',
-    });
-    store.appendMessage({
-      role: 'user',
-      content: '调整第1幕第1镜运镜',
-      routedAgent: 'storyboard',
-      clipId: 'clip_1',
-      executionMode: 'manual',
-    });
-    store.appendMessage({
-      role: 'user',
-      content: '调整第2幕第1镜运镜',
-      routedAgent: 'storyboard',
-      clipId: 'clip_2',
-      executionMode: 'manual',
-    });
-    store.appendMessage({
-      role: 'assistant',
-      content: '【总控里程碑】剧本已落盘',
-      routedAgent: 'router',
-      executionMode: 'auto',
-    });
+    store.appendMessage({ role: 'user', content: '写一个赛博朋克剧本' });
+    store.appendMessage({ role: 'assistant', content: '剧本提案已准备' });
+    store.appendMessage({ role: 'user', content: '给主角艾琳出定妆照' });
+    store.appendMessage({ role: 'user', content: '调整第1幕第1镜运镜', clipId: 'clip_1' });
+    store.appendMessage({ role: 'user', content: '调整第2幕第1镜运镜', clipId: 'clip_2' });
+    store.appendMessage({ role: 'assistant', content: '【里程碑】剧本已落盘' });
 
-    assert.equal(store.getMessages().length, 6);
-    assert.equal(store.getMessagesByRoute({ routedAgent: 'planner' }).length, 2);
-    assert.equal(store.getMessagesByRoute({ routedAgent: 'planner', includeRouter: true }).length, 3);
-    assert.equal(store.getMessagesByRoute({ routedAgent: 'lookdev' }).length, 1);
-    assert.equal(store.getMessagesByRoute({ routedAgent: 'storyboard', clipId: 'clip_1' }).length, 1);
-    assert.equal(store.getMessagesByRoute({ routedAgent: 'storyboard', clipId: 'clip_2' }).length, 1);
+    const all = store.getMessages();
+    assert.equal(all.length, 6);
+    // 跨域对话共享同一条时间线：剧本、定妆、分镜的消息都在，且按写入顺序排列
+    assert.deepEqual(
+      all.map((m) => m.content),
+      ['写一个赛博朋克剧本', '剧本提案已准备', '给主角艾琳出定妆照', '调整第1幕第1镜运镜', '调整第2幕第1镜运镜', '【里程碑】剧本已落盘'],
+    );
+    // 分幕标记仍然保留，供上下文按幕裁剪
+    assert.equal(all.filter((m) => m.clipId === 'clip_1').length, 1);
+    assert.equal(all.filter((m) => m.clipId === 'clip_2').length, 1);
     assert.equal(store.getRecentGlobalMessages(2).length, 2);
   } finally {
     cleanupTestProject();
@@ -105,14 +77,13 @@ test('DirectorAgent binds unified session and clipId cleanly', () => {
   }
 });
 
-test('DirectorAgent does not misfire pending-proposal conflict across routedAgent switches', async () => {
+test('DirectorAgent 不会因单 agent 多轮上下文而误报待审方案冲突', async () => {
   cleanupTestProject();
   try {
     const store = new AgentSessionStore(TEST_PROJECT_ID, AgentSessionStore.UNIFIED_SESSION_ID);
     store.appendMessage({
       role: 'assistant',
       content: '已为您生成角色定妆提案',
-      routedAgent: 'lookdev',
       proposalResolved: false,
       proposal: {
         action: 'propose',
@@ -150,7 +121,6 @@ test('DirectorAgent does not misfire pending-proposal conflict across routedAgen
     const director = new DirectorAgent({ projectId: TEST_PROJECT_ID });
     const res = await director.stream({
       message: '把剧本主角改成侦探',
-      routedAgent: 'planner',
     });
     assert.equal((res.intent as any)?.action, 'propose');
     assert.equal((res.intent as any)?.operations?.[0]?.tool, 'planner.screenplay_writer');

@@ -44,8 +44,7 @@ export function approveProposal<TIntent>(
 
   pending.proposalResolved = true;
   const createdAt = new Date().toISOString();
-  const routeTags = {
-    ...(pending.routedAgent ? { routedAgent: pending.routedAgent } : {}),
+  const focusTags = {
     ...(pending.clipId ? { clipId: pending.clipId } : {}),
   };
   const userMessage: ConversationMessage<TIntent> = {
@@ -53,14 +52,14 @@ export function approveProposal<TIntent>(
     role: 'user',
     content: '同意',
     createdAt,
-    ...routeTags,
+    ...focusTags,
   };
   const assistantMessage: ConversationMessage<TIntent> = {
     id: `msg_assistant_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     role: 'assistant',
     content: `已确认【${intent.title}】，开始执行。`,
     createdAt,
-    ...routeTags,
+    ...focusTags,
     proposal: intent as TIntent,
     proposalResolved: true,
     metadata: { approvedProposalId: proposalId },
@@ -71,7 +70,6 @@ export function approveProposal<TIntent>(
     cleanText: assistantMessage.content,
     intent: intent as TIntent,
     messageId: assistantMessage.id,
-    ...(pending.routedAgent ? { routedAgent: pending.routedAgent } : {}),
     ...(pending.clipId ? { clipId: pending.clipId } : {}),
   };
 }

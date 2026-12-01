@@ -9,7 +9,6 @@ import type {
   PlanEndPhase,
   PlanStepArtifactRef,
   PlanStepRecord,
-  RoutedAgentRole,
 } from './types.js';
 
 /** 流水线阶段骨架统一由 pipeline-catalog 提供，这里保留出口供既有调用方使用 */
@@ -106,12 +105,6 @@ export function buildPlanStepDescriptor(
   return { phaseId: stage.phaseId, phaseTitle: stage.phaseTitle, gate, artifactRef };
 }
 
-export interface RouteMessageFilter {
-  routedAgent?: RoutedAgentRole;
-  clipId?: string;
-  includeRouter?: boolean;
-}
-
 export class AgentSessionStore<TIntent = any> {
   public static readonly UNIFIED_SESSION_ID = 'director';
 
@@ -133,27 +126,6 @@ export class AgentSessionStore<TIntent = any> {
     const data = safeReadJsonSync<ConversationMessage<TIntent>[]>(this.filePath);
     if (!Array.isArray(data)) return [];
     return this.hydrateMessagesWithTaskStore(data);
-  }
-
-  /**
-   * 按路由标签投影过滤上下文：
-   * - storyboard 若指定 clipId，则精确匹配同幕对话（以及未绑定 clipId 的全局分镜消息）；
-   * - 其他专职 Agent 仅读取自身 routedAgent 标签的消息；
-   * - 可选 includeRouter 以带入总控里程碑消息。
-   */
-  public getMessagesByRoute(filter: RouteMessageFilter): ConversationMessage<TIntent>[] {
-    const all = this.getMessages();
-    const { routedAgent, clipId, includeRouter = false } = filter;
-    if (!routedAgent) return all;
-
-    return all.filter((m) => {
-      if (includeRouter && m.routedAgent === 'router') return true;
-      if (m.routedAgent !== routedAgent) return false;
-      if (routedAgent === 'storyboard' && clipId) {
-        return !m.clipId || m.clipId === clipId;
-      }
-      return true;
-    });
   }
 
   /**
@@ -307,7 +279,6 @@ export class AgentSessionStore<TIntent = any> {
       id: record.id || `msg_${record.role}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       role: record.role,
       content: String(record.content || ''),
-      ...(record.routedAgent ? { routedAgent: record.routedAgent } : {}),
       ...(record.clipId ? { clipId: record.clipId } : {}),
       ...(record.attachments?.length ? { attachments: record.attachments } : {}),
       createdAt: record.createdAt || new Date().toISOString(),
