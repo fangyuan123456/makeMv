@@ -233,6 +233,7 @@ export class TaskDispatcher {
       taskId,
       projectId,
       toolName: 'director.master_plan',
+      aggregate: true,
       ...(idempotencyKey ? { idempotencyKey } : {}),
       retryCount: 0,
       maxRetries: 0,
@@ -276,6 +277,12 @@ export class TaskDispatcher {
         ? { completedAt: planTask.completedAt || Date.now() }
         : { completedAt: undefined }),
     };
+    // 聚合任务最终成功时，清掉中途误判/重试留下的失败痕迹，避免 completed 卡片仍挂失败标记
+    if (aggregate.taskStatus === 'completed') {
+      delete updated.error;
+      delete updated.failureType;
+      delete updated.lastFailure;
+    }
     taskStore.saveTask(updated);
     return updated;
   }

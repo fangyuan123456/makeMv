@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveEntityBindingsFromText } from '../../src/tools/film-production/shared/semantic-asset-compiler.js';
+import { resolveEntityBindingsFromText } from '../../src/media/compiler/media-semantic-compiler.js';
 
 test('Server Semantic Asset Compiler: 纯自然语言实体绑定、长名优先对齐与参考图片提取', () => {
   const mockEntities = {

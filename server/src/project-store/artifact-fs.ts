@@ -90,21 +90,6 @@ export function getArtifactFilePath(
   return path.join(root, stage, step, filename);
 }
 
-/** 写一个产物文件，返回绝对路径 */
-export function writeArtifactFile(
-  projectId: string,
-  scope: ArtifactScope,
-  stage: string,
-  step: string,
-  filename: string,
-  content: string | Buffer
-): string {
-  const dir = getArtifactDir(projectId, scope, stage, step);
-  const fullPath = path.join(dir, filename);
-  fs.writeFileSync(fullPath, content as any);
-  return fullPath;
-}
-
 /** 读一个产物文件，不存在返回 null */
 export function readArtifactFile(
   projectId: string,
@@ -138,56 +123,3 @@ export const ARTIFACT_PATHS: Record<
   film_spec: { scope: 'delivery', stage: STAGE.filmAdapter, step: FILM_STEP.compile, file: 'film_spec.md' },
 };
 
-/**
- * 把任意结构化数据渲染成便于阅读的 Markdown。
- * 纯文本原样输出；对象按字段展开；数组按条目分节；长文本独立成段。
- */
-export function renderArtifactMarkdown(title: string, value: unknown): string {
-  return `# ${title}\n\n${renderValue(value, 0)}\n`;
-}
-
-function renderValue(value: unknown, depth: number): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '（无）';
-    return value
-      .map((item, index) => {
-        if (typeof item === 'string') return `${index + 1}. ${item}`;
-        if (item && typeof item === 'object') {
-          const label =
-            (item as any).title ||
-            (item as any).name ||
-            (item as any).clipId ||
-            (item as any).sceneId ||
-            (item as any).cutId ||
-            (item as any).characterId ||
-            `第 ${index + 1} 项`;
-          const heading = '#'.repeat(Math.min(depth + 3, 6));
-          return `${heading} ${index + 1}. ${label}\n\n${renderFields(item as Record<string, unknown>, depth + 1)}`;
-        }
-        return `${index + 1}. ${String(item)}`;
-      })
-      .join('\n\n');
-  }
-  if (typeof value === 'object') return renderFields(value as Record<string, unknown>, depth);
-  return String(value);
-}
-
-function renderFields(obj: Record<string, unknown>, depth: number): string {
-  return Object.entries(obj)
-    .map(([key, val]) => {
-      if (val === null || val === undefined || val === '') return '';
-      if (typeof val === 'string') {
-        return val.length > 120 ? `**${key}**\n\n${val}` : `- **${key}**: ${val}`;
-      }
-      if (typeof val === 'object') {
-        const heading = '#'.repeat(Math.min(depth + 3, 6));
-        return `${heading} ${key}\n\n${renderValue(val, depth + 1)}`;
-      }
-      return `- **${key}**: ${String(val)}`;
-    })
-    .filter(Boolean)
-    .join('\n\n');
-}

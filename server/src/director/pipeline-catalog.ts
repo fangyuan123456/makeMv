@@ -84,27 +84,53 @@ export const PIPELINE_STAGES: PipelineStageSpec[] = [
       title: '互动游戏 PRD 与总装',
       artifactRef: { tab: 'game', label: '试玩互动成片', targetKind: 'game' },
     },
+    // 数据层重编译同步：上游剧本/图/视频改动后的独立工序，不重写已定制的前端代码
+    alsoMatch: ['game.compile_story'],
     toolPrefixes: ['game.'],
   },
 ];
 
 export const PHASE_ORDER: readonly string[] = PIPELINE_STAGES.map((stage) => stage.phaseId);
 
-/** 未登记的工序默认归入最后一个阶段（沿用历史兜底行为） */
-export function findStageByTool(toolName?: string): PipelineStageSpec {
+/**
+ * 工序在表里的显式登记，不做「未登记归末阶段」兜底。
+ * 用于装配期自检：被挂载给模型的工序必须能在这里查到归属。
+ */
+export function registeredStageOf(toolName?: string): PipelineStageSpec | undefined {
   const name = String(toolName || '');
-  const matched = PIPELINE_STAGES.find(
+  if (!name) return undefined;
+  return PIPELINE_STAGES.find(
     (stage) =>
       stage.tools.some((tool) => tool.tool === name) ||
       Boolean(stage.alsoMatch?.includes(name)) ||
       Boolean(stage.toolPrefixes?.some((prefix) => name.startsWith(prefix)))
   );
-  return matched || PIPELINE_STAGES[PIPELINE_STAGES.length - 1];
 }
 
-export function findStageByPhase(phaseId?: string): PipelineStageSpec | undefined {
-  return PIPELINE_STAGES.find((stage) => stage.phaseId === phaseId);
+/** 未登记的工序默认归入最后一个阶段（沿用历史兜底行为） */
+export function findStageByTool(toolName?: string): PipelineStageSpec {
+  return registeredStageOf(toolName) || PIPELINE_STAGES[PIPELINE_STAGES.length - 1];
 }
+
+/** 流水线登记过的全部显式停点；与当前轮挂载了哪些工具无关 */
+export const PIPELINE_STOP_TOOLS: readonly string[] = Array.from(
+  new Set([
+    ...PIPELINE_STAGES.flatMap((stage) => [
+      ...stage.tools.map((tool) => tool.tool),
+      ...(stage.alsoMatch || []),
+    ]),
+    // 单镜动态推演是合法的细粒度停点，但不单列在计划卡阶段骨架里
+    'film.shot_motion_prompt',
+  ])
+);
+
+export function isKnownStopTool(toolName?: string): boolean {
+  return Boolean(toolName && PIPELINE_STOP_TOOLS.includes(String(toolName)));
+}
+
+/** 流水线终点工序：完整成品诉求的默认停点，由表推导而非写死具体工序名 */
+export const PIPELINE_FINAL_STOP: string =
+  lastToolOfPhase(PIPELINE_STAGES[PIPELINE_STAGES.length - 1].endPhase) || '';
 
 export function findStageByEndPhase(endPhase?: PlanEndPhase): PipelineStageSpec | undefined {
   return PIPELINE_STAGES.find((stage) => stage.endPhase === endPhase);

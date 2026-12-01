@@ -11,28 +11,6 @@ import { normalizeVfsPath, verifyVirtualBundle } from './verifier.js';
 
 export { normalizeVfsPath, verifyVirtualBundle, type BundleVerificationResult } from './verifier.js';
 
-export interface ParsedFileDraft {
-  fileName: string;
-  content: string;
-}
-
-const FILE_BLOCK_RE = /```(?:file:)?([^\s`]+)\n([\s\S]*?)```/g;
-
-export function parseFileDrafts(raw: string): ParsedFileDraft[] {
-  const drafts: ParsedFileDraft[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = FILE_BLOCK_RE.exec(raw)) !== null) {
-    const fileName = match[1].trim();
-    const content = match[2];
-    if (fileName && content.trim()) {
-      drafts.push({ fileName, content });
-    }
-  }
-  return drafts;
-}
-
-export const parseDrafts = parseFileDrafts;
-
 const PROTECTED_FILES = new Set([
   'runtime/player.js',
   'runtime/player.css',

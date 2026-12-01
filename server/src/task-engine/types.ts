@@ -38,6 +38,8 @@ export interface TaskRecord<TInput = any, TOutput = any> {
   projectId: string;
   toolName: string;
   parentTaskId?: string;
+  /** 聚合任务容器：只汇总子任务状态，没有独立执行线程，不参与僵尸回收/重启重放 */
+  aggregate?: boolean;
   idempotencyKey?: string;
   replacesTaskId?: string;
   recovery?: 'restart';

@@ -35,11 +35,18 @@ interface ClipTopologyNode {
   allSteps: PlanStepRecord[];
 }
 
+interface EntityTopologyNode {
+  entityKey: string;
+  label: string;
+  steps: PlanStepRecord[];
+}
+
 interface PhaseNode {
   phaseId: string;
   phaseTitle: string;
   tools: ToolBucket[];
   clips?: ClipTopologyNode[];
+  entities?: EntityTopologyNode[];
   allSteps: PlanStepRecord[];
 }
 
@@ -84,9 +91,9 @@ function buildStoryboardClips(realSteps: PlanStepRecord[]): ClipTopologyNode[] |
   for (const step of realSteps) {
     const clipId = step.artifactRef?.clipId || 'default';
     if (step.tool === 'film.shooting_script') {
-      const cleanTitle = step.title.replace(/摄制台本\s*·\s*/, ' · ').trim();
-      const node = ensureClip(clipId, cleanTitle || `分幕 ${clipId}`);
-      node.clipTitle = cleanTitle || node.clipTitle;
+      const title = step.artifactRef?.clipLabel || `分幕 ${clipId}`;
+      const node = ensureClip(clipId, title);
+      node.clipTitle = title;
       node.scriptStep = step;
       node.allSteps.push(step);
       continue;
@@ -108,6 +115,44 @@ function buildStoryboardClips(realSteps: PlanStepRecord[]): ClipTopologyNode[] |
   return clips.length > 0 ? clips : undefined;
 }
 
+/** 定妆阶段：把规格推演 + 定妆出图按实体分组，每个实体下是「提示词 / 生图」两步 */
+function buildLookdevEntities(realSteps: PlanStepRecord[]): EntityTopologyNode[] | undefined {
+  const entitySteps = realSteps.filter(
+    (s) => s.tool === 'film.entity_spec' || s.tool === 'film.lookdev'
+  );
+  // 资产清单步骤挂了全量实体名单：先把所有实体建成待执行节点，步骤再按实体合并，
+  // 这样清单一出就能看到全部角色，而不是派发一个才冒出一个
+  const manifestEntities = realSteps.find((s) => s.tool === 'film.asset_manifest')?.artifactRef?.entities;
+  if (entitySteps.length === 0 && !manifestEntities?.length) return undefined;
+
+  const entityMap = new Map<string, EntityTopologyNode>();
+  const entities: EntityTopologyNode[] = [];
+  const ensureNode = (entityKey: string, label: string): EntityTopologyNode => {
+    let node = entityMap.get(entityKey);
+    if (!node) {
+      node = { entityKey, label, steps: [] };
+      entityMap.set(entityKey, node);
+      entities.push(node);
+    }
+    return node;
+  };
+
+  for (const e of manifestEntities || []) {
+    ensureNode(`${e.targetKind}:${e.targetId}`, e.label || e.targetId);
+  }
+  for (const step of entitySteps) {
+    const kind = step.artifactRef?.targetKind;
+    const targetId = step.artifactRef?.targetId;
+    const entityKey = `${kind || 'entity'}:${targetId || ''}`;
+    const node = ensureNode(
+      entityKey,
+      step.artifactRef?.entityLabel || targetId || '实体'
+    );
+    node.steps.push(step);
+  }
+  return entities.length > 0 ? entities : undefined;
+}
+
 function buildPhaseNodes(planPhases?: PlanPhasePreview[], planSteps?: PlanStepRecord[]): PhaseNode[] {
   const realSteps = (planSteps || []).filter((s) => !isPlaceholderStep(s));
 
@@ -115,6 +160,7 @@ function buildPhaseNodes(planPhases?: PlanPhasePreview[], planSteps?: PlanStepRe
     return planPhases.map((phase) => {
       const phaseRealSteps = realSteps.filter((s) => (s.phaseId || 'phase_default') === phase.phaseId);
       const clips = phase.phaseId === 'phase_storyboard' ? buildStoryboardClips(phaseRealSteps) : undefined;
+      const entities = phase.phaseId === 'phase_lookdev' ? buildLookdevEntities(phaseRealSteps) : undefined;
       const buckets: ToolBucket[] = phase.tools.map((t) => ({
         tool: t.tool,
         label: t.label,
@@ -137,6 +183,7 @@ function buildPhaseNodes(planPhases?: PlanPhasePreview[], planSteps?: PlanStepRe
         phaseTitle: phase.phaseTitle,
         tools: buckets,
         ...(clips ? { clips } : {}),
+        ...(entities ? { entities } : {}),
         allSteps: phaseRealSteps,
       };
     });
@@ -174,6 +221,10 @@ function buildPhaseNodes(planPhases?: PlanPhasePreview[], planSteps?: PlanStepRe
     if (g.phaseId === 'phase_storyboard') {
       const clips = buildStoryboardClips(g.allSteps);
       if (clips) g.clips = clips;
+    }
+    if (g.phaseId === 'phase_lookdev') {
+      const entities = buildLookdevEntities(g.allSteps);
+      if (entities) g.entities = entities;
     }
   }
   return groups;
@@ -404,7 +455,7 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
                           <span className="font-medium text-slate-800 truncate">{clip.clipTitle}</span>
                         </div>
                         <span className="text-[10px] font-mono text-slate-500 shrink-0">
-                          {clip.shots.length > 0
+                          {clip.allSteps.length > 0
                             ? `${clipDone}/${clip.allSteps.length}`
                             : '台本执行中'}
                         </span>
@@ -415,12 +466,19 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
                           {clip.scriptStep && renderLeafStep(clip.scriptStep, '分幕摄制台本')}
 
                           {clip.shots.length === 0 ? (
-                            <div className="flex items-center justify-between text-[11px] text-slate-400 py-0.5">
-                              <span>镜头动态推演 & 视频渲染</span>
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">
-                                待台本完成后展开
-                              </span>
-                            </div>
+                            clip.allSteps.some((s) => s !== clip.scriptStep) ? (
+                              // 全幕级工序（如重跑整幕视频）没有 shotId 分组，直接展示真实步骤状态
+                              clip.allSteps
+                                .filter((s) => s !== clip.scriptStep)
+                                .map((s) => renderLeafStep(s, TOOL_LABELS[s.tool] || s.title))
+                            ) : (
+                              <div className="flex items-center justify-between text-[11px] text-slate-400 py-0.5">
+                                <span>镜头动态推演 & 视频渲染</span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">
+                                  待台本完成后展开
+                                </span>
+                              </div>
+                            )
                           ) : (
                             clip.shots.map((shot) => {
                               const shotKey = `shot:${clip.clipId}:${shot.shotId}`;
@@ -479,10 +537,18 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
               </div>
             )}
 
-            {/* 其他阶段或尚未展开分幕实例的分镜阶段：按 Tool 工序清单展示 */}
+            {/* 资产清单工序 + 其他阶段：按 Tool 工序清单展示 */}
             {isPhaseExpanded && (!phase.clips || phase.clips.length === 0) && (
               <div className="border-t border-slate-100 divide-y divide-slate-100 bg-slate-50/40">
-                {phase.tools.map((bucket) => {
+                {phase.tools
+                  .filter(
+                    (b) =>
+                      !(
+                        phase.phaseId === 'phase_lookdev' &&
+                        (b.tool === 'film.entity_spec' || b.tool === 'film.lookdev')
+                      )
+                  )
+                  .map((bucket) => {
                   const toolKey = `${phase.phaseId}:${bucket.tool}`;
                   const bSteps = bucket.steps;
                   const bCompleted = bSteps.filter((s) => s.status === 'completed').length;
@@ -502,6 +568,15 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
                   const defaultToolExpanded =
                     bSteps.length > 0 && (bRunning || bFailed || (phase.tools.length === 1 && !bAllDone));
                   const isToolExpanded = subOverrides[toolKey] ?? defaultToolExpanded;
+
+                  // 单子任务：工序下只有一个步骤时直接显示该步骤，不再套可展开的工序父节点
+                  if (bSteps.length === 1) {
+                    return (
+                      <div key={toolKey} className="pl-5 pr-2.5 py-0.5">
+                        {renderLeafStep(bSteps[0])}
+                      </div>
+                    );
+                  }
 
                   return (
                     <div key={toolKey} className="pl-5 pr-2.5 py-1.5">
@@ -560,6 +635,95 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {/* 定妆阶段：清单提取之后，按实体列「提示词 / 生图」；未提取时占位 */}
+            {isPhaseExpanded && phase.phaseId === 'phase_lookdev' && (
+              <div className="border-t border-slate-100 bg-slate-50/40">
+                <div className="pl-5 pr-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-3 shrink-0" />
+                    <span className="font-medium text-slate-700">定妆</span>
+                  </div>
+                  {(!phase.entities || phase.entities.length === 0) ? (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">
+                      待资产清单完成后按实体展开
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {phase.entities.reduce((n, e) => n + e.steps.filter((s) => s.status === 'completed').length, 0)}/
+                      {phase.entities.reduce((n, e) => n + e.steps.length, 0)}
+                    </span>
+                  )}
+                </div>
+                {phase.entities && phase.entities.length > 0 && (
+                  <div className="divide-y divide-slate-100">
+                    {phase.entities.map((entity) => {
+                      const entityKey = `entity:${entity.entityKey}`;
+                      const entityStatus = summarizeStatus(entity.steps);
+                      const entityRunning = entity.steps.some((s) => s.status === 'running');
+                      const entityFailed = entity.steps.some((s) => s.status === 'failed');
+                      const entityDone = entity.steps.filter((s) => s.status === 'completed').length;
+                      const defaultEntityExpanded = entityRunning || entityFailed;
+                      const isEntityExpanded = subOverrides[entityKey] ?? defaultEntityExpanded;
+
+                      // 单子任务：实体下只有一个步骤时直接显示，不再套可展开的实体父节点
+                      if (entity.steps.length === 1) {
+                        const only = entity.steps[0];
+                        return (
+                          <div key={entityKey} className="pl-5 pr-2.5 py-0.5">
+                            {renderLeafStep(
+                              only,
+                              only.tool === 'film.entity_spec'
+                                ? '视觉规格提示词'
+                                : only.tool === 'film.lookdev'
+                                ? '定妆生图'
+                                : only.title
+                            )}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div key={entityKey} className="pl-5 pr-2.5 py-1.5">
+                          <div
+                            onClick={() => setSubOverrides((prev) => ({ ...prev, [entityKey]: !isEntityExpanded }))}
+                            className="flex items-center justify-between gap-2 text-[11px] cursor-pointer"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[9px] text-slate-400 shrink-0 w-3 text-center">
+                                {isEntityExpanded ? '▼' : '▶'}
+                              </span>
+                              <StatusIcon status={entityStatus} />
+                              <span className="font-medium text-slate-700 truncate" title={entity.entityKey}>
+                                {entity.label}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                              {entity.steps.length === 0 ? '待定妆' : `${entityDone}/${entity.steps.length}`}
+                            </span>
+                          </div>
+
+                          {isEntityExpanded && (
+                            <div className="mt-1 ml-4 pl-2 border-l border-slate-200 space-y-0.5">
+                              {entity.steps.map((step) =>
+                                renderLeafStep(
+                                  step,
+                                  step.tool === 'film.entity_spec'
+                                    ? '视觉规格提示词'
+                                    : step.tool === 'film.lookdev'
+                                    ? '定妆生图'
+                                    : step.title
+                                )
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>

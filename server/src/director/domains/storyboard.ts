@@ -304,7 +304,8 @@ export async function expandStoryboardPhaseSteps(params: {
     });
     const sbLive = taskStore.getTask(sbTask.taskId) || sbTask;
     prevScriptTaskId = sbLive.taskId;
-    const sbDesc = buildPlanStepDescriptor('film.shooting_script', { clipId: clip.id });
+    const clipLabel = `第 ${actIdx + 1} 幕 · ${clip.title || clip.id}`;
+    const sbDesc = buildPlanStepDescriptor('film.shooting_script', { clipId: clip.id, clipLabel });
     sbSteps.push({
       stepIndex: 0,
       taskId: sbLive.taskId,
@@ -321,9 +322,9 @@ export async function expandStoryboardPhaseSteps(params: {
 }
 
 export function getClipShots(projectId: string, clipId: string): Array<{ shotId: string; title?: string; videoUrl?: string }> {
-  const project = ProjectStore.getInstance().getProject(projectId);
+  // 必须走 getArtifact：它会从 storyboards.json 水合，重启后的新进程内存里没有 artifacts
   const storyboards: Array<{ clipId?: string; sourceNodeId?: string; shots?: any[] }> =
-    project?.artifacts?.storyboards || [];
+    ProjectStore.getInstance().getArtifact<any[]>(projectId, 'storyboards') || [];
   const sb = storyboards.find((item) => item.clipId === clipId || item.sourceNodeId === clipId);
   return Array.isArray(sb?.shots) ? sb.shots : [];
 }
@@ -358,6 +359,8 @@ export async function expandNextShotStep(params: {
   const motionLive = taskStore.getTask(motionTask.taskId) || motionTask;
   const motionDesc = buildPlanStepDescriptor('film.shot_motion_prompt', { clipId, shotId });
 
+  // 逐镜展开必然先重推演提示词，若不带 force，已有 videoUrl 会让新提示词被跳过、拿旧画面重放。
+  // 这是编排器逐镜展开的固有语义（展开=重做这条镜头），不是对模型输出的适配。
   const videoTask = await taskDispatcher.dispatch({
     projectId,
     toolName: 'film.shot_video',
@@ -366,6 +369,7 @@ export async function expandNextShotStep(params: {
       projectId,
       clipId,
       shotId,
+      force: true,
       __chatContext: { sessionId, messageId },
     },
     idempotencyKey: `chat:${sessionId}:${messageId}:master:video:${clipId}:${shotId}`,

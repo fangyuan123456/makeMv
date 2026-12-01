@@ -4,6 +4,7 @@ import test from 'node:test';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
 import { AgentSessionStore } from '../src/director/session-store.js';
 import { DirectorAgent } from '../src/director/director.js';
+import { extractClipIdFromFocus } from '../src/director/director-route.js';
 
 const TEST_PROJECT_ID = `test_router_session_${Date.now()}`;
 
@@ -68,31 +69,23 @@ test('AgentSessionStore supports unified director timeline and route-based proje
   }
 });
 
-test('DirectorAgent.classifyRoute classifies domain and focus clipId deterministically from structured context', () => {
-  const lookdevRoute = DirectorAgent.classifyRoute({
-    activeTab: 'visual',
-    focus: {
-      location: '视觉定妆工坊',
-      target: { kind: 'character', id: 'char_1', label: '艾琳' },
-    },
-  });
-  assert.equal(lookdevRoute.targetAgent, 'lookdev');
-
-  const sbRoute = DirectorAgent.classifyRoute({
-    text: '眼神再凶一点',
-    activeTab: 'visual',
-    focus: {
+test('extractClipIdFromFocus resolves clipId from structured focus (sole execution-relevant route signal)', () => {
+  assert.equal(
+    extractClipIdFromFocus({
       location: '分镜画布',
       target: { kind: 'shot', id: 'clip_2-01', label: '镜01' },
-    },
-  });
-  assert.equal(sbRoute.targetAgent, 'storyboard');
-  assert.equal(sbRoute.clipId, 'clip_2');
-
-  const gameRoute = DirectorAgent.classifyRoute({
-    activeTab: 'game',
-  });
-  assert.equal(gameRoute.targetAgent, 'game');
+    }),
+    'clip_2',
+  );
+  assert.equal(
+    extractClipIdFromFocus({ location: '视觉工坊', meta: { clipId: 'clip_9' } }),
+    'clip_9',
+  );
+  assert.equal(
+    extractClipIdFromFocus({ location: '定妆工坊', target: { kind: 'character', id: 'char_1', label: '艾琳' } }),
+    undefined,
+  );
+  assert.equal(extractClipIdFromFocus(undefined), undefined);
 });
 
 import { LLMProvider } from '../src/llm/provider.js';

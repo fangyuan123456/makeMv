@@ -378,6 +378,8 @@ export interface TaskRecord<TInput = any, TOutput = any> {
   projectId: string;
   toolName: string;
   parentTaskId?: string;
+  /** 聚合任务容器：只汇总子任务状态，没有独立执行线程 */
+  aggregate?: boolean;
   replacesTaskId?: string;
   status: TaskStatus;
   progress?: { current: number; total: number; message?: string; percent?: number };

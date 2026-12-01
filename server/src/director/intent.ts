@@ -2,8 +2,13 @@ import type { Agent } from '@mastra/core/agent';
 import type { CoreMessage } from 'ai';
 import { streamAgentWithCompat } from '../llm/compat/streamAgent.js';
 import type { PlanScope, SessionActionIntent, ToolStateValidationResult } from './types.js';
-import { buildPlanPhasesPreview, buildPlanStepDescriptor, formatPipelineEntityLabel } from './session-store.js';
-import { findStageByTool } from './pipeline-catalog.js';
+import { compilePlan } from './plan-compile.js';
+import {
+  buildPlanPhasesPreview,
+  buildPlanStepDescriptor,
+  formatPipelineEntityLabel,
+} from './session-store.js';
+import { findStageByTool, isKnownStopTool, PIPELINE_FINAL_STOP, PIPELINE_STOP_TOOLS } from './pipeline-catalog.js';
 /**
  * agents/runtime/intent/tool.ts
  * 制片意图策略、规则规约与 Mastra Tool 工厂单一事实来源 (SSOT)
@@ -40,15 +45,20 @@ export class IntentPolicy {
 
 2. **第 2 层 · 定范围（\`planScope\`）**（\`propose\` / \`modify\`，以及放行待审方案时要缩范围的 \`approve\`）
    - 不填 = 只执行 \`operations\` 里列出的工序，跑完即停，不向后自动推进。
-   - **要一路往后跑就必须写 \`planScope\`**（如“做个互动影游”“做到分镜台本为止”“先出剧本”）。阶段骨架由系统自动生成，不需要你列。
-   - **横向（跑到哪停）**：\`stopAfter\` 填一道工序名，执行到该工序全部完成后停下等创作者指示。常用对应：只出剧本 → \`planner.screenplay_writer\`；做到定妆 → \`film.lookdev\`；做到分幕台本 → \`film.shooting_script\`；做到分镜视频 → \`film.shot_video\`；到 PRD → \`game.prd\`；成品 → \`game.assembly\`。
+   - 创作者给出的是成品诉求（如“民间恐怖”“做个互动影游”）且没指定停点，就默认一路推演到成品，不要中途停下来等审阅。只有明确说“先出 X”“做到 X 为止”时才在对应处停。
+   - **横向（跑到哪停）**：\`stopAfter\` 填流水线登记的工序名，执行到该工序全部完成后停下等创作者指示。常用对应：只出剧本 → \`planner.screenplay_writer\`；做到定妆 → \`film.lookdev\`；做到分幕台本 → \`film.shooting_script\`；做到分镜视频 → \`film.shot_video\`；到 PRD → \`game.prd\`；成品 → \`${PIPELINE_FINAL_STOP}\`。
+   - **多轮检查点（依赖中间产物时）**：创作者要的最终结果若依赖尚未存在的中间产物（如“第一镜视频”依赖台本/镜头清单），不要在本轮硬填那个远期停点。把**现在就能到达的最近停点**填 \`stopAfter\`，剩余目标按顺序填 \`followUps\`（如“生成到第一幕第一镜视频” = \`stopAfter: "film.shooting_script"\` + \`followUps: ["film.shot_video"]\` + \`targetActs: [1]\`）。当前停点完成后，系统会自动带着最新上下文再进一轮意图识别，把 \`followUps\` 的第一项变成新的 \`stopAfter\`，无需创作者再次确认。
    - **纵向（只做哪几幕）**：\`targetActs\` 填幕序号数组（如 [1] 表示第 1 幕）。剧本还没生成也能填，系统会在剧本落盘后再对应到具体幕。
+   - **实体范围（只定妆谁）**：\`targetEntities\` 填要定妆的实体。**优先填具体实体名**——下方【当前会话提案与任务状态】的“资产清单实体”列出了真实名字和戏份层级，说“主角定妆”就从清单读出主角名字填进去（如 \`["陈砚"]\`），不要把角色和场景一起定妆。清单尚未提取时才退而填戏份层级（\`primary\` / \`supporting\` / \`minor\`）。同时给 \`stopAfter: "film.lookdev"\`，否则系统会把清单里的全部实体都定妆。
    - **幕 ≠ 阶段**：创作者说“第几幕”用 \`targetActs\`；说“做到某某为止 / 先出某某”用 \`stopAfter\`。两者可同时填（如“先做第一幕看看” = \`targetActs: [1]\` + \`stopAfter: "film.shot_video"\`）。
    - 上游改动后只想补跑受影响的下游资产填 \`onlyStale: true\`。
    - 范围说法有歧义（分不清是“先出剧本”还是“第一幕做到底”）时，用 \`chat_only\` 问一句再出方案，不要猜。
 
-3. **第 3 层 · 装步骤 (\`operations[]\`)**（唯一执行结构）
-   - 无论 1 个还是 N 个目标，执行步骤**统一放入 \`operations\` 数组**（1 个实体 1 条，N 个实体 N 条）；参数必须具体可执行，严禁占位符或未决变量。
+3. **第 3 层 · 装步骤（有序计划 \`plan[]\`）**
+   - 用 \`plan\` 有序数组表达"先做什么、到哪停、对谁做"：元素是**工序编号**（从可用工序里取）或**名称**（实体名、幕号）；最后一项若是数组，表示这一串跑完后系统带最新上下文自动再进一轮意图识别（子数组里写下一轮的工序编号）。
+   - 例："先出剧本，再做主角定妆，之后渲染第一镜" → \`plan: ["planner.screenplay_writer", "film.lookdev", "陈砚", ["film.shot_video"]]\`。系统编译后从起点按流水线自动推进到停点，中间工序（清单提取、视觉规格）按目录补齐，不用你逐条列。
+   - **一项工序若含多个子任务（如定妆要逐个实体、视频要逐镜），不要自己展开**——系统先判断产物是否在：未就绪就等提取产物落盘，再按实际清单逐项串行生成。严禁凭旧编号预填 \`shotId\` / 实体 ID，产物重提后会变。
+   - **只有一个确定工序**时也可用 \`operations\` 单步写法；两种写法等价，不要同时给。
 
 4. **第 4 层 · 出对白 (\`reply\`)**
    - 直接在 \`reply\` 输出 **1~3 句**高信噪比中文，说清核心方案或结论（严禁先输出多余文本再调工具，严禁泄露内部工具名）。
@@ -56,7 +66,7 @@ export class IntentPolicy {
 #### 决策示例（仅作结构参考，严禁照抄占位名或题材）
 - **待审放行**：\`emit_director_intent({ action: "approve", reply: "收到确认，方案已锁定，立即开跑。" })\`
 - **单阶段创作**：用户“写个悬疑剧本” → \`emit_director_intent({ action: "propose", title: "全景剧本 · 《<片名>》", description: "构思三幕无合流悬疑互动剧本", operations: [{ tool: "planner.screenplay_writer", title: "全景剧本推演", params: { userPrompt: "..." } }], reply: "已构思剧本方案，请审阅确认。" })\`
-- **跨阶段成品**：空项目用户“民间恐怖游戏” → \`emit_director_intent({ action: "propose", title: "互动影游 · 《<片名>》", description: "从剧本到游戏总装全流程推进", operations: [{ tool: "planner.screenplay_writer", title: "全景剧本推演", params: { userPrompt: "..." } }], planScope: { stopAfter: "game.assembly" }, reply: "已规划全流程方案卡片，请审阅授权。" })\`
+- **跨阶段成品**：空项目用户“民间恐怖游戏” → \`emit_director_intent({ action: "propose", title: "互动影游 · 《<片名>》", description: "从剧本到游戏总装全流程推进", operations: [{ tool: "planner.screenplay_writer", title: "全景剧本推演", params: { userPrompt: "..." } }], planScope: { stopAfter: "${PIPELINE_FINAL_STOP}" }, reply: "已规划全流程方案卡片，请审阅授权。" })\`
 - **缩范围后放行**：待审卡是全流程，用户“先只出剧本” → \`emit_director_intent({ action: "approve", planScope: { stopAfter: "planner.screenplay_writer" }, reply: "收到，先出剧本，完成后停下等你看。" })\`
 - **多实体批量**：\`emit_director_intent({ action: "propose", title: "角色定妆 · <角色A> / <角色B>", description: "按落盘规格生成三视图定妆", operations: [{ tool: "film.lookdev", title: "定妆 · <角色A>", params: { targetKind: "character", targetId: "char_1" } }, { tool: "film.lookdev", title: "定妆 · <角色B>", params: { targetKind: "character", targetId: "char_2" } }], reply: "已编排两位角色的定妆方案，请审阅。" })\``;
   }
@@ -81,6 +91,8 @@ export function createIntentTools(
 
   const toolNames = specs.map((spec) => spec.toolName) as [string, ...string[]];
   const toolEnum = z.enum(toolNames);
+  // 停点是流水线拓扑事实，不能随本轮挂载工具变化：否则“分镜视频”在台本出来前会被 schema 判非法。
+  const stopToolEnum = z.enum(PIPELINE_STOP_TOOLS as [string, ...string[]]);
   const allowPendingActions = !isSystemTrigger && hasPendingProposal;
 
   const operationSchema = z.object({
@@ -90,12 +102,18 @@ export function createIntentTools(
   });
 
   const planScopeSchema = z.object({
-    stopAfter: z.enum(toolNames).optional()
-      .describe('横向范围：停在哪道工序。该工序全部完成后计划收官、不再向后推进；不填则只执行 operations 里的工序'),
+    stopAfter: stopToolEnum.optional()
+      .describe('横向范围：当前这轮停在哪道工序。该工序全部完成后收官；不填则只执行 operations 里的工序'),
+    followUps: z.array(stopToolEnum).optional()
+      .describe('多轮检查点队列：当前停点完成后，系统自动带最新上下文再进一轮意图识别，依次把队列里的工序作为新停点；用于依赖中间产物的请求'),
     targetActs: z.array(z.number().int().min(1).max(12)).min(1).max(12).optional()
       .describe('纵向范围：只做第几幕（幕序号数组，从 1 起）。剧本未生成时也可填写，落盘后自动对应到具体幕'),
     targetClipIds: z.array(z.string().trim().min(1)).optional()
       .describe('可选分幕作用域：仅推进指定分幕 ID 列表（已知具体幕 ID 时使用，优先于 targetActs）'),
+    targetShotIds: z.array(z.string().trim().min(1)).optional()
+      .describe('可选镜头作用域：仅推进指定 shotId（如“第一镜”在台本落盘后才能对应到真实编号）'),
+    targetEntities: z.array(z.string().trim().min(1)).optional()
+      .describe('可选实体作用域：仅定妆指定实体。优先填资产清单里的具体实体名（如“陈砚”），清单未就绪时才用戏份层级 primary/supporting/minor'),
     onlyStale: z.boolean().optional()
       .describe('可选增量重排开关：当上游修改产生脏资产（staleMap）且需按最新上游重跑受影响下游时设为 true'),
   });
@@ -111,9 +129,15 @@ export function createIntentTools(
       ];
   const actionEnum = z.enum(allowedActions as [IntentActionType, ...IntentActionType[]]);
 
+  const planEntrySchema: z.ZodType<any> = z.lazy(() =>
+    z.union([z.string().trim().min(1), z.array(planEntrySchema)])
+  );
+
   const intentInputSchema = z.object({
     action: actionEnum.describe(`选择制片意图动作（${allowedActions.join('/')}）`),
     reply: z.string().optional().describe('面向创作者的自然语言发言（1~3 句说清结论或方案要点）'),
+    plan: z.array(planEntrySchema).optional()
+      .describe('有序计划：元素为工序编号或实体/幕名称，末项可为下一轮意图识别子数组；给出后系统自动编译成执行步骤与范围'),
     ...(allowPendingActions ? {
       invalidatePendingProposal: z.boolean().optional().describe('仅 chat_only 使用：用户明确否定旧方案但仍需澄清才能出新方案时设为 true'),
     } : {}),
@@ -176,36 +200,66 @@ export function normalizePlanScope(
   const horizontalOf = (scope: PlanScope): PlanScope => ({
     ...(scope.endPhase ? { endPhase: scope.endPhase } : {}),
     ...(scope.endTool ? { endTool: scope.endTool } : {}),
+    ...(scope.followUps?.length ? { followUps: [...scope.followUps] } : {}),
   });
   const verticalOf = (scope: PlanScope): PlanScope => ({
     ...(scope.targetClipIds?.length ? { targetClipIds: scope.targetClipIds } : {}),
+    ...(scope.targetShotIds?.length ? { targetShotIds: scope.targetShotIds } : {}),
+    ...(scope.targetEntities?.length ? { targetEntities: scope.targetEntities } : {}),
     ...(scope.targetActs?.length ? { targetActs: scope.targetActs } : {}),
   });
 
   const stopAfter = typeof raw.stopAfter === 'string' ? raw.stopAfter.trim() : '';
   const endPhase = typeof raw.endPhase === 'string' ? (raw.endPhase.trim() as PlanScope['endPhase']) : undefined;
   const endTool = typeof raw.endTool === 'string' ? raw.endTool.trim() : '';
+  const rawFollowUps = Array.isArray(raw.followUps) ? raw.followUps : [];
+  const followUps = rawFollowUps
+    .filter((value: unknown): value is string => typeof value === 'string' && Boolean(value.trim()))
+    .map((value: string) => value.trim());
+  for (const stop of [stopAfter, ...followUps]) {
+    if (stop && !isKnownStopTool(stop)) throw new Error(`当前流水线不支持停点: ${stop}`);
+  }
+  const horizontalSpecified = Boolean(stopAfter || endTool || endPhase || followUps.length);
   const clipIds = Array.isArray(raw.targetClipIds) ? raw.targetClipIds.filter(Boolean) : [];
+  const shotIds = Array.isArray(raw.targetShotIds) ? raw.targetShotIds.filter(Boolean) : [];
+  const entities = Array.isArray(raw.targetEntities) ? raw.targetEntities.filter(Boolean) : [];
   const acts = Array.isArray(raw.targetActs)
     ? raw.targetActs.filter((n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 1)
     : [];
 
   let horizontal: PlanScope;
   if (stopAfter) {
-    if (!specs.some((spec) => spec.toolName === stopAfter)) {
-      throw new Error(`当前阶段不支持工序: ${stopAfter}`);
-    }
     horizontal = { endTool: stopAfter, endPhase: findStageByTool(stopAfter).endPhase };
   } else if (endTool) {
     horizontal = { endTool };
+  } else if (endPhase) {
+    horizontal = { endPhase };
   } else {
-    horizontal = endPhase ? { endPhase } : inherit(horizontalOf);
+    horizontal = inherit(horizontalOf);
   }
 
-  const vertical = clipIds.length ? { targetClipIds: clipIds } : acts.length ? { targetActs: acts } : inherit(verticalOf);
+  // 横向整组替换：本次显式给了停点/检查点，就丢掉旧队列；完全没提才沿用待审方案
+  const nextFollowUps = followUps.length
+    ? followUps
+    : horizontalSpecified
+      ? []
+      : (inherited?.followUps?.length ? [...inherited.followUps] : []);
+  const vertical = clipIds.length || shotIds.length || entities.length || acts.length
+    ? {
+        ...(clipIds.length ? { targetClipIds: clipIds } : {}),
+        ...(shotIds.length ? { targetShotIds: shotIds } : {}),
+        ...(entities.length ? { targetEntities: entities } : {}),
+        ...(acts.length ? { targetActs: acts } : {}),
+      }
+    : inherit(verticalOf);
   const incremental = raw.onlyStale === true || inherited?.onlyStale === true ? { onlyStale: true } : {};
 
-  const next: PlanScope = { ...horizontal, ...vertical, ...incremental };
+  const next: PlanScope = {
+    ...horizontal,
+    ...(nextFollowUps.length ? { followUps: nextFollowUps } : {}),
+    ...vertical,
+    ...incremental,
+  };
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
@@ -213,8 +267,9 @@ export function normalizePlanScope(
 export function renderIntentRepairHints(specs: SubmittableToolSpec[]): string {
   const tools = specs.map((spec) => `${spec.toolName}（${spec.title}）`).join('、');
   return [
-    `可用工序（operations[].tool 与 planScope.stopAfter 只能取以下值）：${tools}`,
-    '范围填法：横向（跑到哪停）用 planScope.stopAfter = 某道工序名；纵向（只做第几幕）用 planScope.targetActs = 幕序号数组，如 [1]。',
+    `可用工序（operations[].tool 只能取以下值）：${tools}`,
+    `可用停点（planScope.stopAfter / followUps 只能取流水线登记值）：${PIPELINE_STOP_TOOLS.join('、')}`,
+    '范围填法：横向（跑到哪停）用 planScope.stopAfter；依赖中间产物的远期目标放 planScope.followUps 队列；纵向（只做第几幕）用 planScope.targetActs = 幕序号数组，如 [1]。',
     '有待审方案且创作者同意执行：action 用 approve，不重复出卡；要缩范围就在 approve 上带 planScope。',
     'action 为 approve / pause_plan / resume_plan 时不得附带 operations；有歧义无法确定范围时改用 chat_only 提问。',
   ].join('\n');
@@ -251,8 +306,20 @@ export class DirectorIntentResolver {
   }
 
   public static resolve(ctx: ResolveIntentContext): SessionActionIntent | null {
-    const { args, specs, pendingProposal } = ctx;
-    if (!args || typeof args !== 'object') return null;
+    const { specs, pendingProposal } = ctx;
+    if (!ctx.args || typeof ctx.args !== 'object') return null;
+
+    // 有序计划数组 → operations + planScope：编译结果只在模型未显式给 operations 时注入，
+    // 之后所有门禁校验、参数水合、停点归一都走原链路，执行层零改动。
+    const args = { ...ctx.args };
+    if (Array.isArray(args.plan) && args.plan.length > 0 && !args.operations?.length) {
+      const compiled = compilePlan(args.plan);
+      if (compiled) {
+        args.operations = compiled.operations;
+        args.planScope = { ...compiled.scope, ...(args.planScope || {}) };
+      }
+    }
+    ctx.args = args;
 
     const action = args.action;
     if (!(INTENT_ACTIONS as readonly string[]).includes(action)) {
@@ -299,6 +366,14 @@ export class DirectorIntentResolver {
       throw new Error('当前提案缺少明确的目标工具，已阻止执行，请先澄清要修改或生成的具体内容');
     }
 
+    // 范围三组整体替换：approve / modify 沿用待审方案里没被创作者提到的组
+    const effectivePlanScope: PlanScope | undefined =
+      action === 'approve' || action === 'modify'
+        ? normalizePlanScope(args.planScope, pendingProposal?.planScope, specs)
+        : normalizePlanScope(args.planScope, undefined, specs);
+    // 放行时缩了范围，待审卡上的阶段骨架随之失效，交给编排器按新范围重新生成
+    const approveKeepsPendingPhases = action !== 'approve' || !args.planScope;
+
     const matchedSpec = specs.find((s) => s.toolName === requestedToolName);
     if (requestedToolName && !matchedSpec) {
       throw new Error(`当前阶段不支持工序: ${requestedToolName}`);
@@ -313,8 +388,8 @@ export class DirectorIntentResolver {
       const plannedLookdevIds = new Set<string>();
 
       let lastSkippedReply: string | undefined;
-      for (const operation of rawOperations) {
-        const operationTool = operation.tool || operation.targetTool;
+      for (const operation of rawOperations as Array<{ tool: string; title: string; params: any }>) {
+        const operationTool = operation.tool;
         const spec = specs.find((item) => item.toolName === operationTool);
         if (!spec) throw new Error(`当前阶段不支持工序: ${operationTool}`);
 
@@ -370,14 +445,6 @@ export class DirectorIntentResolver {
 
     const toolName = requestedToolName || matchedSpec?.toolName;
     const title = args.title || pendingProposal?.title || matchedSpec?.title || '制片工序任务';
-
-    // 范围三组整体替换：approve / modify 沿用待审方案里没被创作者提到的组
-    const effectivePlanScope: PlanScope | undefined =
-      action === 'approve' || action === 'modify'
-        ? normalizePlanScope(args.planScope, pendingProposal?.planScope, specs)
-        : normalizePlanScope(args.planScope, undefined, specs);
-    // 放行时缩了范围，待审卡上的阶段骨架随之失效，交给编排器按新范围重新生成
-    const approveKeepsPendingPhases = action !== 'approve' || !args.planScope;
 
     if (action === 'approve') {
       if (!pendingProposal) {

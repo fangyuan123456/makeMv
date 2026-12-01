@@ -6,8 +6,13 @@ import { DirectorAgent } from '../src/director/director.js';
 import { evaluateGameAssemblyPhase } from '../src/director/domains/game-assembly.js';
 import { mergeStreamedAndToolReply } from '../src/director/context.js';
 import { createIntentTools, DirectorIntentResolver } from '../src/director/intent.js';
+import { compilePlan } from '../src/director/plan-compile.js';
 import { JsonStreamStringExtractor } from '../src/utils/JsonStreamStringExtractor.js';
-import { buildTrailingPhasePlaceholders, dispatchApprovedIntent } from '../src/director/plan-orchestrator.js';
+import {
+  advanceMasterPlanIfNeeded,
+  buildTrailingPhasePlaceholders,
+  dispatchApprovedIntent,
+} from '../src/director/plan-orchestrator.js';
 import { buildPlanPhasesPreview } from '../src/director/pipeline-catalog.js';
 import { taskDispatcher, taskStore, taskToolRegistry } from '../src/task-engine/index.js';
 import { BaseTaskTool } from '../src/tools/base/task-tool.js';
@@ -790,6 +795,43 @@ test('AgentRunner injects memory-only pending_proposal_context envelope into use
   }
 });
 
+test('ordered plan array compiles to operations + scope with a follow-up checkpoint', () => {
+  const compiled = compilePlan([
+    'planner.screenplay_writer',
+    'film.lookdev',
+    '陈砚',
+    ['film.shot_video'],
+  ]);
+  assert.ok(compiled);
+  // 起点单步派发，中间工序交给编排器按目录补齐
+  assert.deepEqual(compiled.operations, [
+    { tool: 'planner.screenplay_writer', title: 'planner.screenplay_writer', params: {} },
+  ]);
+  assert.equal(compiled.scope.stopAfter, 'film.lookdev');
+  assert.deepEqual(compiled.scope.targetEntities, ['陈砚']);
+  assert.deepEqual(compiled.scope.followUps, ['film.shot_video']);
+
+  const specs = [
+    { toolName: 'planner.screenplay_writer', title: '互动全景剧本', description: '', schema: z.object({}) },
+  ];
+  const intent = DirectorIntentResolver.resolve({
+    args: {
+      action: 'propose',
+      title: '有序计划',
+      description: '从剧本到主角定妆',
+      plan: ['planner.screenplay_writer', 'film.lookdev', '陈砚', ['film.shot_video']],
+      reply: '按计划推进。',
+    },
+    projectId: 'proj_ordered_plan',
+    specs,
+  });
+  assert.ok(intent);
+  assert.equal(intent.planScope?.endTool, 'film.lookdev');
+  assert.equal(intent.planScope?.endPhase, 'lookdev');
+  assert.deepEqual(intent.planScope?.targetEntities, ['陈砚']);
+  assert.deepEqual(intent.planScope?.followUps, ['film.shot_video']);
+});
+
 test('DirectorIntentResolver and buildTrailingPhasePlaceholders honor planScope endPhase and onlyStale', () => {
   const specs = [
     {
@@ -1213,6 +1255,547 @@ test('masterPlan scoped to a phase stops at that phase and never advances to dow
     // 没有越过停点派发任何分镜或后续工序
     const dispatched = taskStore.getTasksByProject(projectId).map((task) => task.toolName);
     assert.equal(dispatched.some((name) => /shooting_script|shot_|game\./.test(name)), false);
+  } finally {
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('master plan starting at storyboard continues to shot videos without a second approval', async () => {
+  const projectId = `test_storyboard_continue_${Date.now()}`;
+  const store = ProjectStore.getInstance();
+  const originalMotion = taskToolRegistry.getTool('film.shot_motion_prompt');
+  const originalVideo = taskToolRegistry.getTool('film.shot_video');
+
+  class InstantMotionTool extends BaseTaskTool<any, any> {
+    public readonly toolName = 'film.shot_motion_prompt';
+    public readonly description = '测试动态推演';
+    protected buildWorkflow(): any {
+      return {};
+    }
+    public override async execute(args: any): Promise<any> {
+      await args.callbacks.onResult({ success: true, data: {}, durationMs: 0 });
+    }
+  }
+  class InstantVideoTool extends BaseTaskTool<any, any> {
+    public readonly toolName = 'film.shot_video';
+    public readonly description = '测试视频渲染';
+    protected buildWorkflow(): any {
+      return {};
+    }
+    public override async execute(args: any): Promise<any> {
+      await args.callbacks.onResult({ success: true, data: {}, durationMs: 0 });
+    }
+  }
+  taskToolRegistry.register(new InstantMotionTool());
+  taskToolRegistry.register(new InstantVideoTool());
+
+  try {
+    store.setArtifact(projectId, 'screenplay_json', {
+      clips: [{ id: 'c1', title: '第一幕' }, { id: 'c2', title: '第二幕' }],
+    });
+    store.setArtifact(projectId, 'storyboards', [
+      {
+        clipId: 'c1',
+        shots: [
+          { shotId: 'shot_1', title: '镜头 1' },
+          { shotId: 'shot_2', title: '镜头 2' },
+        ],
+      },
+    ]);
+
+    const scriptTaskId = `task_script_${Date.now()}`;
+    taskStore.saveTask({
+      taskId: scriptTaskId,
+      projectId,
+      toolName: 'film.shooting_script',
+      retryCount: 0,
+      maxRetries: 0,
+      status: 'completed',
+      input: {
+        projectId,
+        clipId: 'c1',
+        __chatContext: { sessionId: 'director', messageId: 'msg_storyboard_continue' },
+      },
+      createdAt: Date.now() - 1000,
+      startedAt: Date.now() - 1000,
+      completedAt: Date.now(),
+      durationMs: 1000,
+    });
+
+    const chat = new AgentSessionStore(projectId, 'director');
+    const msg = chat.appendMessage({
+      role: 'assistant',
+      content: '第一幕台本已落盘，继续渲染镜头。',
+      taskTitle: '第一幕一路做到视频',
+      metadata: {
+        masterPlan: true,
+        planScope: {
+          endTool: 'film.shot_video',
+          endPhase: 'storyboard',
+          targetClipIds: ['c1'],
+        },
+      },
+      planSteps: [
+        {
+          stepIndex: 0,
+          taskId: scriptTaskId,
+          tool: 'film.shooting_script',
+          title: '第一幕台本',
+          status: 'completed',
+          phaseId: 'phase_storyboard',
+          phaseTitle: '阶段 3',
+          gate: 'auto',
+        },
+      ],
+    });
+
+    await advanceMasterPlanIfNeeded(projectId, 'director', msg.id);
+
+    const projected = chat.getMessages().find((m) => m.id === msg.id);
+    assert.ok(projected?.planSteps);
+    assert.deepEqual(
+      projected.planSteps.map((step) => step.tool),
+      ['film.shooting_script', 'film.shot_motion_prompt', 'film.shot_video']
+    );
+    // 编排器逐镜展开的 video 必须 force：motion 刚重推演过提示词，不 force 会被已有 videoUrl 跳过
+    const videoStep = projected.planSteps.find((s) => s.tool === 'film.shot_video');
+    const videoInput = videoStep && taskStore.getTask(videoStep.taskId)?.input;
+    assert.equal((videoInput as any)?.force, true, '逐镜展开的 video 任务必须强制重渲');
+  } finally {
+    if (originalMotion) taskToolRegistry.register(originalMotion);
+    if (originalVideo) taskToolRegistry.register(originalVideo);
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('intent layer passes shot operations through untouched; per-shot expansion and force belong to the orchestrator', () => {
+  const projectId = `test_shot_sequence_intent_${Date.now()}`;
+  const store = ProjectStore.getInstance();
+  try {
+    store.setArtifact(projectId, 'storyboards', [
+      {
+        clipId: 'c1',
+        shots: [
+          { shotId: 'c1-01', title: '镜头 1' },
+          { shotId: 'c1-02', title: '镜头 2' },
+          { shotId: 'c1-03', title: '镜头 3' },
+          { shotId: 'c1-04', title: '镜头 4' },
+        ],
+      },
+    ]);
+    const specs = [
+      {
+        toolName: 'film.shot_motion_prompt',
+        title: '动态推演',
+        description: '测试动态推演',
+        schema: z.object({ projectId: z.string(), clipId: z.string(), shotId: z.string() }),
+      },
+      {
+        toolName: 'film.shot_video',
+        title: '视频渲染',
+        description: '测试视频渲染',
+        schema: z.object({
+          projectId: z.string(),
+          clipId: z.string().optional(),
+          shotId: z.string().optional(),
+          force: z.boolean().optional(),
+        }),
+      },
+    ];
+    const operations = [
+      ...['c1-01', 'c1-02', 'c1-03', 'c1-04'].map((shotId) => ({
+        tool: 'film.shot_motion_prompt',
+        title: `动态推演 ${shotId}`,
+        params: { projectId, clipId: 'c1', shotId },
+      })),
+      { tool: 'film.shot_video', title: '视频渲染', params: { projectId, clipId: 'c1' } },
+    ];
+
+    const videoScopeIntent = DirectorIntentResolver.resolve({
+      projectId,
+      specs,
+      args: {
+        action: 'propose',
+        title: '第一幕逐镜动态推演与视频渲染',
+        description: '逐镜串行',
+        operations,
+        planScope: { stopAfter: 'film.shot_video' },
+        reply: '已编排第一幕镜头流程。',
+      },
+    });
+    // 意图层不展开镜头、不填 shotId、不塞 force —— 原样透传模型给的阶段级/单镜步骤
+    assert.deepEqual(
+      videoScopeIntent?.operations?.map((op) => op.tool),
+      ['film.shot_motion_prompt', 'film.shot_motion_prompt', 'film.shot_motion_prompt', 'film.shot_motion_prompt', 'film.shot_video']
+    );
+    assert.deepEqual(
+      videoScopeIntent?.operations?.map((op) => op.params.shotId),
+      ['c1-01', 'c1-02', 'c1-03', 'c1-04', undefined]
+    );
+    assert.equal(
+      videoScopeIntent?.operations?.some((op) => op.params.force === true),
+      false,
+      '意图层不得替编排器塞 force'
+    );
+
+    // 重跑场景：模型给的全幕 video 步骤原样透传，force 由编排器逐镜展开时统一加
+    const rerunIntent = DirectorIntentResolver.resolve({
+      projectId,
+      specs,
+      args: {
+        action: 'propose',
+        title: '第一幕视频渲染重跑',
+        description: '重新推演提示词再渲染',
+        operations: [{ tool: 'film.shot_video', title: '视频渲染', params: { projectId } }],
+        planScope: { stopAfter: 'film.shot_video', targetClipIds: ['c1'] },
+        reply: '先重做提示词再渲染。',
+      },
+    });
+    assert.deepEqual(
+      rerunIntent?.operations?.map((op) => op.tool),
+      ['film.shot_video']
+    );
+    assert.equal(rerunIntent?.operations?.[0].params.force, undefined);
+
+    const promptOnlyIntent = DirectorIntentResolver.resolve({
+      projectId,
+      specs,
+      args: {
+        action: 'propose',
+        title: '批量提取提示词',
+        description: '只提取提示词',
+        operations: operations.slice(0, 4),
+        planScope: { stopAfter: 'film.shot_motion_prompt' },
+        reply: '已编排提示词提取。',
+      },
+    });
+    assert.equal(promptOnlyIntent?.operations?.length, 4);
+  } finally {
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('master plan continues to the next shot after one shot motion and video complete', async () => {
+  const projectId = `test_shot_anchor_${Date.now()}`;
+  const store = ProjectStore.getInstance();
+  const originalMotion = taskToolRegistry.getTool('film.shot_motion_prompt');
+  const originalVideo = taskToolRegistry.getTool('film.shot_video');
+
+  class InstantMotionTool extends BaseTaskTool<any, any> {
+    public readonly toolName = 'film.shot_motion_prompt';
+    public readonly description = '测试动态推演';
+    protected buildWorkflow(): any {
+      return {};
+    }
+    public override async execute(args: any): Promise<any> {
+      await args.callbacks.onResult({ success: true, data: {}, durationMs: 0 });
+    }
+  }
+  class InstantVideoTool extends BaseTaskTool<any, any> {
+    public readonly toolName = 'film.shot_video';
+    public readonly description = '测试视频渲染';
+    protected buildWorkflow(): any {
+      return {};
+    }
+    public override async execute(args: any): Promise<any> {
+      await args.callbacks.onResult({ success: true, data: {}, durationMs: 0 });
+    }
+  }
+  taskToolRegistry.register(new InstantMotionTool());
+  taskToolRegistry.register(new InstantVideoTool());
+
+  try {
+    store.setArtifact(projectId, 'screenplay_json', {
+      clips: [{ id: 'c1', title: '第一幕' }, { id: 'c2', title: '第二幕' }],
+    });
+    store.setArtifact(projectId, 'storyboards', [
+      {
+        clipId: 'c1',
+        shots: [
+          { shotId: 'c1-01', title: '镜头 1' },
+          { shotId: 'c1-02', title: '镜头 2' },
+        ],
+      },
+    ]);
+
+    const finishedSteps = [
+      { tool: 'film.shot_motion_prompt', input: { projectId, clipId: 'c1', shotId: 'c1-01' } },
+      { tool: 'film.shot_video', input: { projectId, clipId: 'c1', shotId: 'c1-01' } },
+    ].map(({ tool, input }, idx) => {
+      const taskId = `task_${tool.replace('.', '_')}_${Date.now()}_${idx}`;
+      taskStore.saveTask({
+        taskId,
+        projectId,
+        toolName: tool,
+        retryCount: 0,
+        maxRetries: 0,
+        status: 'completed',
+        input: { ...input, __chatContext: { sessionId: 'director', messageId: 'msg_shot_anchor' } },
+        createdAt: Date.now() - 2000,
+        startedAt: Date.now() - 2000,
+        completedAt: Date.now(),
+        durationMs: 2000,
+      });
+      return {
+        stepIndex: idx,
+        taskId,
+        tool,
+        title: tool,
+        status: 'completed' as const,
+        phaseId: 'phase_storyboard',
+        phaseTitle: '阶段 3',
+        gate: 'auto' as const,
+      };
+    });
+
+    const chat = new AgentSessionStore(projectId, 'director');
+    const msg = chat.appendMessage({
+      role: 'assistant',
+      content: '镜头 1 已完成，继续镜头 2。',
+      taskTitle: '第一幕逐镜推进',
+      metadata: {
+        masterPlan: true,
+        planScope: {
+          endTool: 'film.shot_video',
+          endPhase: 'storyboard',
+          targetClipIds: ['c1'],
+        },
+      },
+      planSteps: finishedSteps,
+    });
+
+    await advanceMasterPlanIfNeeded(projectId, 'director', msg.id);
+
+    const projected = chat.getMessages().find((m) => m.id === msg.id);
+    assert.ok(projected?.planSteps);
+    assert.deepEqual(
+      projected.planSteps.map((step) => step.tool),
+      [
+        'film.shot_motion_prompt',
+        'film.shot_video',
+        'film.shot_motion_prompt',
+        'film.shot_video',
+      ]
+    );
+  } finally {
+    if (originalMotion) taskToolRegistry.register(originalMotion);
+    if (originalVideo) taskToolRegistry.register(originalVideo);
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('master plan expands lookdev entities one at a time, not all at once', async () => {
+  const projectId = `test_entity_serial_${Date.now()}`;
+  const store = ProjectStore.getInstance();
+  const originalSpec = taskToolRegistry.getTool('film.entity_spec');
+  const originalLookdev = taskToolRegistry.getTool('film.lookdev');
+
+  class InstantSpecTool extends BaseTaskTool<any, any> {
+    public readonly toolName = 'film.entity_spec';
+    public readonly description = '测试视觉规格';
+    protected buildWorkflow(): any {
+      return {};
+    }
+    public override async execute(args: any): Promise<any> {
+      await args.callbacks.onResult({ success: true, data: {}, durationMs: 0 });
+    }
+  }
+  class InstantLookdevTool extends BaseTaskTool<any, any> {
+    public readonly toolName = 'film.lookdev';
+    public readonly description = '测试定妆';
+    protected buildWorkflow(): any {
+      return {};
+    }
+    public override async execute(args: any): Promise<any> {
+      await args.callbacks.onResult({ success: true, data: {}, durationMs: 0 });
+    }
+  }
+  taskToolRegistry.register(new InstantSpecTool());
+  taskToolRegistry.register(new InstantLookdevTool());
+
+  try {
+    store.setArtifact(projectId, 'lookdev_entities', {
+      characters: [
+        { characterId: 'char_a', name: '阿禾' },
+        { characterId: 'char_b', name: '父亲' },
+      ],
+      locations: [],
+      items: [],
+    });
+
+    const manifestTaskId = `task_manifest_${Date.now()}`;
+    taskStore.saveTask({
+      taskId: manifestTaskId,
+      projectId,
+      toolName: 'film.asset_manifest',
+      retryCount: 0,
+      maxRetries: 0,
+      status: 'completed',
+      input: { projectId, __chatContext: { sessionId: 'director', messageId: 'msg_entity_serial' } },
+      createdAt: Date.now() - 2000,
+      startedAt: Date.now() - 2000,
+      completedAt: Date.now(),
+      durationMs: 2000,
+    });
+
+    const chat = new AgentSessionStore(projectId, 'director');
+    const msg = chat.appendMessage({
+      role: 'assistant',
+      content: '资产清单已就绪，逐个实体定妆。',
+      taskTitle: '逐实体定妆推进',
+      metadata: {
+        masterPlan: true,
+        planScope: { endTool: 'film.lookdev', endPhase: 'lookdev' },
+      },
+      planSteps: [
+        {
+          stepIndex: 0,
+          taskId: manifestTaskId,
+          tool: 'film.asset_manifest',
+          title: '资产清单',
+          status: 'completed',
+          phaseId: 'phase_lookdev',
+          phaseTitle: '阶段 2',
+          gate: 'auto',
+        },
+      ],
+    });
+
+    await advanceMasterPlanIfNeeded(projectId, 'director', msg.id);
+
+    const projected = chat.getMessages().find((m) => m.id === msg.id);
+    assert.ok(projected?.planSteps);
+    // 只展开第一个实体的规格 + 定妆两步，第二个实体要等第一个完成才展开
+    assert.deepEqual(
+      projected.planSteps.map((step) => step.tool),
+      ['film.asset_manifest', 'film.entity_spec', 'film.lookdev']
+    );
+  } finally {
+    if (originalSpec) taskToolRegistry.register(originalSpec);
+    if (originalLookdev) taskToolRegistry.register(originalLookdev);
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('master plan with targetEntities expands only the scoped entity', async () => {
+  const projectId = `test_entity_scope_${Date.now()}`;
+  const store = ProjectStore.getInstance();
+  const originalSpec = taskToolRegistry.getTool('film.entity_spec');
+  const originalLookdev = taskToolRegistry.getTool('film.lookdev');
+
+  class InstantSpecTool extends BaseTaskTool<any, any> {
+    public readonly toolName = 'film.entity_spec';
+    public readonly description = '测试视觉规格';
+    protected buildWorkflow(): any {
+      return {};
+    }
+    public override async execute(args: any): Promise<any> {
+      await args.callbacks.onResult({ success: true, data: {}, durationMs: 0 });
+    }
+  }
+  class InstantLookdevTool extends BaseTaskTool<any, any> {
+    public readonly toolName = 'film.lookdev';
+    public readonly description = '测试定妆';
+    protected buildWorkflow(): any {
+      return {};
+    }
+    public override async execute(args: any): Promise<any> {
+      await args.callbacks.onResult({ success: true, data: {}, durationMs: 0 });
+    }
+  }
+  taskToolRegistry.register(new InstantSpecTool());
+  taskToolRegistry.register(new InstantLookdevTool());
+
+  try {
+    store.setArtifact(projectId, 'lookdev_entities', {
+      characters: [
+        { characterId: 'char_hero', name: '沈砚秋', importance: 'primary' },
+        { characterId: 'char_side', name: '陈三姑', importance: 'supporting' },
+      ],
+      locations: [],
+      items: [],
+    });
+
+    const manifestTaskId = `task_manifest_${Date.now()}`;
+    taskStore.saveTask({
+      taskId: manifestTaskId,
+      projectId,
+      toolName: 'film.asset_manifest',
+      retryCount: 0,
+      maxRetries: 0,
+      status: 'completed',
+      input: { projectId, __chatContext: { sessionId: 'director', messageId: 'msg_entity_scope' } },
+      createdAt: Date.now() - 2000,
+      startedAt: Date.now() - 2000,
+      completedAt: Date.now(),
+      durationMs: 2000,
+    });
+
+    const chat = new AgentSessionStore(projectId, 'director');
+    const msg = chat.appendMessage({
+      role: 'assistant',
+      content: '只做主角定妆。',
+      taskTitle: '主角定妆',
+      metadata: {
+        masterPlan: true,
+        planScope: { endTool: 'film.lookdev', endPhase: 'lookdev', targetEntities: ['primary'] },
+      },
+      planSteps: [
+        {
+          stepIndex: 0,
+          taskId: manifestTaskId,
+          tool: 'film.asset_manifest',
+          title: '资产清单',
+          status: 'completed',
+          phaseId: 'phase_lookdev',
+          phaseTitle: '阶段 2',
+          gate: 'auto',
+        },
+      ],
+    });
+
+    await advanceMasterPlanIfNeeded(projectId, 'director', msg.id);
+
+    const projected = chat.getMessages().find((m) => m.id === msg.id);
+    assert.ok(projected?.planSteps);
+    const specSteps = projected.planSteps.filter((s) => s.tool === 'film.entity_spec');
+    // 只展开主角（primary）一步规格：配角不在 scope 内，不该被派发
+    assert.equal(specSteps.length, 1);
+    const specInput = taskStore.getTask(specSteps[0].taskId)?.input as any;
+    assert.equal(specInput.targetId, 'char_hero');
+    assert.equal(specInput.name, '沈砚秋');
+  } finally {
+    if (originalSpec) taskToolRegistry.register(originalSpec);
+    if (originalLookdev) taskToolRegistry.register(originalLookdev);
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('restart task with exhausted recovery attempts counts as terminal so plan summary can settle', () => {
+  const projectId = `test_restart_exhausted_${Date.now()}`;
+  const taskId = `task_video_${Date.now()}`;
+  taskStore.saveTask({
+    taskId,
+    projectId,
+    toolName: 'film.shot_video',
+    retryCount: 1,
+    maxRetries: 0,
+    status: 'failed',
+    recovery: 'restart',
+    recoveryAttempts: 1,
+    input: {},
+    createdAt: Date.now() - 1000,
+    completedAt: Date.now(),
+    error: '服务重启中断，任务已终止，可重新触发渲染',
+  });
+  try {
+    // 恢复次数耗尽，不会再被自动重跑 —— 必须按真实 failed 状态视为终态
+    assert.equal(isPlanStepTerminal('failed', taskId), true);
+    const hydrated = hydratePlanSteps([
+      { stepIndex: 0, taskId, tool: 'film.shot_video', title: '视频渲染', status: 'pending' } as any,
+    ]);
+    assert.equal(hydrated[0].status, 'failed');
+    assert.equal(taskStore.listRestartRecoverableTasks().some((t) => t.taskId === taskId), false);
   } finally {
     fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
   }

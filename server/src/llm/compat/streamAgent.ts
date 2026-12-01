@@ -145,8 +145,18 @@ function buildDefaultToolCallRepair(rawTools: Record<string, any>): ToolCallRepa
 }
 
 /**
- * 复用 Mastra Agent 自身的 instructions、tools 与 model，
- * 补齐 @mastra/core@0.2.0 缺失的 experimental_prepareStep、流式 JSON 抢救与工具参数自愈。
+ * 复用 Mastra Agent 自身的 instructions、tools 与 model，直接驱动 ai 的 streamText。
+ *
+ * 为什么不用 agent.stream()：
+ * - @mastra/core 0.2.x 的 stream 是薄封装，会把 options 原样透传给 ai 的 streamText，
+ *   而 ai@4 自带 experimental_prepareStep / experimental_repairToolCall，
+ *   所以旧版 runner 可以直接写 agent.stream(msgs, { prepareStep })。
+ * - 升到 1.86 后 mastra 自研 agentic loop：新 stream() 只接受 AI SDK v2+ 模型（本项目仍是 v1），
+ *   退路 streamLegacy() 虽吃 v1，但只透传 maxSteps / toolChoice / output 等，
+ *   不再透传 prepareStep 与 repairToolCall。
+ * 因此改为自己调 streamText：用 transformParams 中间件在 provider 层按步改写 toolChoice，
+ * 用 experimental_repairToolCall + jsonHealing 兜底畸形工具参数。
+ * 若将来升级到 ai@5，本层可换回原生 prepareStep（注意 v5 不再默认 temperature 0）。
  */
 export async function streamAgentWithCompat(
   agent: Agent,
@@ -190,7 +200,16 @@ export async function streamAgentWithCompat(
       middlewareVersion: 'v1',
       transformParams: async ({ params }) => {
         if (params.mode?.type !== 'regular') return params;
-        const stepNumber = params.prompt.filter((m) => m.role === 'tool').length;
+        // 步数取「已完成的模型步」，不能数 tool 消息条数：一步并发调 N 个工具会产出 N 条 tool 消息，
+        // 那样会把步数记大，逼得末步的强制 emit_director_intent 提前触发。
+        const stepNumber = params.prompt.reduce((steps, message) => {
+          if (message.role !== 'assistant') return steps;
+          const content = (message as { content?: unknown }).content;
+          const parts = Array.isArray(content) ? content : [];
+          return parts.some((part) => (part as { type?: string })?.type === 'tool-call')
+            ? steps + 1
+            : steps;
+        }, 0);
         const stepCfg = prepareStep({ stepNumber, maxSteps });
         if (!stepCfg?.toolChoice && !stepCfg?.experimental_activeTools) return params;
 

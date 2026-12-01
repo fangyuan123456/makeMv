@@ -10,6 +10,7 @@ import type { TaskRecord } from '../task-engine/types.js';
  */
 
 import { TaskStore } from '../task-engine/task-store.js';
+import { ProjectStore } from '../project-store/ProjectStore.js';
 import { config } from '../utils/config.js';
 import {
   perceiveVisualContext,
@@ -79,6 +80,29 @@ export interface InspectSessionStateOptions {
   projectId: string;
   sessionId: string;
   messages: ConversationMessage[];
+}
+
+/** 资产清单里的实体名单：让意图轮看得见真实名字，定妆范围就能直接填名字而不是猜层级 */
+function renderEntityRoster(projectId: string): string {
+  const entities = ProjectStore.getInstance().getArtifact<any>(projectId, 'lookdev_entities') || {};
+  const groups: Array<[string, any[]]> = [
+    ['角色', Array.isArray(entities.characters) ? entities.characters : []],
+    ['场景', Array.isArray(entities.locations) ? entities.locations : []],
+    ['道具', Array.isArray(entities.items) ? entities.items : []],
+  ];
+  const lines = groups
+    .map(([kind, list]) => {
+      if (list.length === 0) return '';
+      return `${kind}: ${list
+        .map((item) => {
+          const id = item.characterId || item.locationId || item.itemId || item.id || '';
+          const importance = item.importance ? `/${item.importance}` : '';
+          return `${item.name || id}${importance}`;
+        })
+        .join('、')}`;
+    })
+    .filter(Boolean);
+  return lines.length > 0 ? lines.join('；') : '（资产清单尚未提取）';
 }
 
 export function inspectSessionState(options: InspectSessionStateOptions): string {
@@ -157,7 +181,8 @@ export function inspectSessionState(options: InspectSessionStateOptions): string
 - 待审提案：${pendingLine}
 - 联合制片计划：${masterPlanLine}
 - 活跃任务：${activeLine}
-- 最近失败任务：${failedLine}`;
+- 最近失败任务：${failedLine}
+- 资产清单实体：${renderEntityRoster(projectId)}`;
 }
 
 export interface MergeStreamedParams {

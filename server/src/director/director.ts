@@ -39,10 +39,10 @@ import {
 } from './prompt-builder.js';
 import { AgentSessionStore } from './session-store.js';
 import { registerSummaryDelegate } from './summary-runner.js';
+import { registerCheckpointDelegate } from './checkpoint-runner.js';
+import { applyIntent } from './apply-intent.js';
 import {
   DirectorDispatcher,
-  type DirectorDispatchOptions,
-  type DirectorDomainRole,
 } from './director-route.js';
 import {
   prepareTurnExecution as runPrepareTurnExecution,
@@ -73,12 +73,11 @@ import type {
   AgentStreamOptions,
   AgentFocusContext,
   RoutedAgentRole,
-  StudioActiveTab,
   SubmittableToolSpec,
   SessionActionIntent,
 } from './types.js';
 
-export type { DirectorDomainRole, DirectorDispatchOptions } from './director-route.js';
+export type { DirectorDispatchOptions } from './director-route.js';
 
 export interface DirectorAgentOptions {
   projectId: string;
@@ -101,8 +100,6 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     this.clipId = options.clipId;
     this.sessionStore = new AgentSessionStore<TIntent>(this.projectId, this.sessionId);
   }
-
-  public static classifyRoute = DirectorDispatcher.classifyRoute;
 
   public static dispatchStream = DirectorDispatcher.dispatchStream;
 
@@ -149,7 +146,7 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
    * 各步骤的具体实现委托给同目录协作者，本方法只负责顺序与状态传递。
    */
   public async stream(options: AgentStreamOptions<TIntent>): Promise<ParsedIntentResult<TIntent>> {
-    const { message, attachments, focus, isSystemTrigger, abortSignal, onTextChunk, onDone, onError } = options;
+    const { message, attachments, focus, isSystemTrigger, abortSignal, onTextChunk, onError } = options;
     const effectiveRole = this.resolveAgentRole(options.routedAgent);
     const effectiveClipId = this.resolveClipId(options.clipId);
     const routeTagFields = {
@@ -207,9 +204,7 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
       });
 
       if (!effectiveText && !streamResult.capturedIntent) {
-        const emptyResult: ParsedIntentResult<TIntent> = { cleanText: '', intent: null };
-        await onDone?.(emptyResult);
-        return emptyResult;
+        return { cleanText: '', intent: null };
       }
 
       const rawAction = (streamResult.capturedIntent as any)?.action;
@@ -229,7 +224,6 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
         pendingProposalId: turn.pendingProposalId,
       });
 
-      await onDone?.(parsed);
       return parsed;
     } catch (err: any) {
       const baseErr = err instanceof Error ? err : new Error(String(err));
@@ -462,6 +456,24 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
   }
 }
 
+registerCheckpointDelegate({
+  async runCheckpointStream(params) {
+    const agent = new DirectorAgent({
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+    });
+    const result = await agent.stream({
+      message: params.message,
+      isSystemTrigger: true,
+    });
+    return applyIntent(result, 'checkpoint', {
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+      director: agent,
+    });
+  },
+});
+
 registerSummaryDelegate({
   async runSummaryStream(params) {
     const agent = new DirectorAgent({
@@ -469,7 +481,7 @@ registerSummaryDelegate({
       sessionId: params.sessionId,
       clipId: params.clipId,
     });
-    await agent.stream({
+    const result = await agent.stream({
       message: params.message,
       isSystemTrigger: true,
       targetMessageId: params.targetMessageId,
@@ -477,6 +489,11 @@ registerSummaryDelegate({
       clipId: params.clipId,
       focus: params.focus,
       onTextChunk: params.onTextChunk,
+    });
+    await applyIntent(result, 'summary', {
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+      director: agent,
     });
   },
   getPostTaskPrompt(projectId, sessionId, clipId, task, title) {

@@ -179,4 +179,45 @@ const cancelledRecord = taskStore.getTask(cancelTestTask.taskId);
 assert.strictEqual(cancelledRecord?.status, 'cancelled', '任务状态必须更新为 cancelled');
 console.log('✅ 测试 4 通过: 任务主动取消机制与状态流转 100% 验证成功！');
 
+// 测试 5: 聚合任务容器不应被当成僵尸任务；成功收官也不应残留失败标记
+console.log('\n--- 测试 5: 聚合任务误判与失败标记残留回归 ---');
+const aggregateTask = taskDispatcher.createPlanTask({
+  projectId: testProjectId,
+  title: '聚合任务回归测试',
+  totalSteps: 2,
+  idempotencyKey: `test:aggregate:${Date.now()}`,
+});
+assert.strictEqual(aggregateTask.aggregate, true, '联合制片计划必须标记为聚合任务容器');
+
+taskStore.saveTask({
+  ...aggregateTask,
+  createdAt: Date.now() - 31_000,
+  startedAt: Date.now() - 31_000,
+});
+const afterReclaimCheck = taskStore
+  .getTasksByProject(testProjectId)
+  .find((t) => t.taskId === aggregateTask.taskId);
+assert.strictEqual(afterReclaimCheck?.status, 'running', '聚合任务没有独立执行线程，不应被僵尸回收误判');
+
+taskStore.saveTask({
+  ...afterReclaimCheck!,
+  failureType: 'system_interrupted',
+  error: '执行线程丢失或服务已重启，请重新触发渲染',
+  lastFailure: {
+    timestamp: Date.now(),
+    type: 'system_interrupted',
+    error: '执行线程丢失或服务已重启，请重新触发渲染',
+    attempt: 1,
+  },
+});
+const syncedAggregate = taskDispatcher.syncPlanTaskAggregate(aggregateTask.taskId, {
+  taskStatus: 'completed',
+  taskProgress: { current: 2, total: 2, percent: 100, message: '全部 2 项已完成' },
+});
+assert.strictEqual(syncedAggregate?.status, 'completed', '聚合任务应随子任务全部完成而收官');
+assert.strictEqual(syncedAggregate?.failureType, undefined, '完成态不应残留失败类型');
+assert.strictEqual(syncedAggregate?.lastFailure, undefined, '完成态不应残留失败历史');
+assert.strictEqual(syncedAggregate?.error, undefined, '完成态不应残留失败文案');
+console.log('✅ 测试 5 通过: 聚合任务不再被误判，完成态失败标记已清除！');
+
 console.log('\n🎉 所有任务调度微内核 (Task Engine) 测试全部通过！\n');

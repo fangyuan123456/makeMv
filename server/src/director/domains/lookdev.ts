@@ -195,100 +195,143 @@ export function getLookdevContext(projectId: string) {
 }
 
 
-export async function expandLookdevPhaseSteps(params: {
+export interface LookdevEntityRef {
+  targetKind: 'character' | 'location' | 'item';
+  targetId: string;
+  label: string;
+}
+
+/** 戏份层级别名：创作者说“主角/配角”与 schema 的 primary/supporting 视为同一范围 */
+const IMPORTANCE_ALIASES: Record<string, string> = {
+  主角: 'primary',
+  主要角色: 'primary',
+  配角: 'supporting',
+  次要角色: 'minor',
+};
+
+/** targetEntities 里的一个值是否命中该实体：名字 / ID / 戏份层级 */
+function entityMatchesScope(item: any, id: string, target: string): boolean {
+  const value = target.trim();
+  const importance = String(IMPORTANCE_ALIASES[value] || value).toLowerCase();
+  return (
+    value === id ||
+    value === item.name ||
+    value === item.characterId ||
+    value === item.locationId ||
+    value === item.itemId ||
+    importance === String(item.importance || '').toLowerCase()
+  );
+}
+
+/** 资产清单里待定妆的实体清单，按角色→场景→道具顺序；只筛选，不派发任务 */
+export function getPendingLookdevEntities(params: {
   projectId: string;
-  sessionId: string;
-  messageId: string;
-  parentTaskId?: string;
   onlyStale?: boolean;
   staleMap?: ProjectStaleMap | null;
-  /** 计划停在本阶段内时，只展开到这道工序为止 */
-  stopAfter?: string;
-}): Promise<PlanStepRecord[]> {
-  const { projectId, sessionId, messageId, parentTaskId, onlyStale, staleMap, stopAfter } = params;
+  targetEntities?: string[];
+}): LookdevEntityRef[] {
+  const { projectId, onlyStale, staleMap, targetEntities } = params;
   const { characters, locations, items } = getLookdevContext(projectId);
-  const groups: Array<{ list: any[]; kind: 'character' | 'location' | 'item'; idKey: string }> = [
+  const groups: Array<{ list: any[]; kind: LookdevEntityRef['targetKind']; idKey: string }> = [
     { list: characters, kind: 'character', idKey: 'characterId' },
     { list: locations, kind: 'location', idKey: 'locationId' },
     { list: items, kind: 'item', idKey: 'itemId' },
   ];
 
-  const entities: Array<{ targetKind: 'character' | 'location' | 'item'; targetId: string; label: string }> = [];
+  const entities: LookdevEntityRef[] = [];
   for (const { list, kind, idKey } of groups) {
     for (const item of list) {
       const id = item[idKey] || item.id;
       if (!id) continue;
       const needsRun = !onlyStale || !item.imageUrl || !item.promptZh || Boolean(staleMap?.entities?.[id]);
-      if (needsRun) {
+      const inScope =
+        !targetEntities?.length ||
+        targetEntities.some((target) => entityMatchesScope(item, id, String(target)));
+      if (needsRun && inScope) {
         entities.push({ targetKind: kind, targetId: id, label: item.name || id });
       }
     }
   }
+  return entities;
+}
 
-  const expandedSteps: PlanStepRecord[] = [];
-  for (const entity of entities) {
-    const specTask = await taskDispatcher.dispatch({
+/**
+ * 展开单个实体的视觉规格 + 定妆两步。
+ * 仅在 advanceMasterPlanIfNeeded 中按实体逐一调用，确保同一时刻只有一个实体进入任务队列。
+ */
+export async function expandNextEntityStep(params: {
+  projectId: string;
+  sessionId: string;
+  messageId: string;
+  parentTaskId?: string;
+  entity: LookdevEntityRef;
+  stopAfter?: string;
+}): Promise<PlanStepRecord[]> {
+  const { projectId, sessionId, messageId, parentTaskId, entity, stopAfter } = params;
+
+  const specTask = await taskDispatcher.dispatch({
+    projectId,
+    toolName: 'film.entity_spec',
+    parentTaskId,
+    input: {
       projectId,
-      toolName: 'film.entity_spec',
-      parentTaskId,
-      input: {
-        projectId,
-        targetKind: entity.targetKind,
-        targetId: entity.targetId,
-        name: entity.label,
-        __chatContext: { sessionId, messageId },
-      },
-      idempotencyKey: `chat:${sessionId}:${messageId}:master:spec:${entity.targetKind}:${entity.targetId}`,
-    });
-    const specLive = taskStore.getTask(specTask.taskId) || specTask;
-    const specDesc = buildPlanStepDescriptor('film.entity_spec', {
       targetKind: entity.targetKind,
       targetId: entity.targetId,
-    });
-    expandedSteps.push({
-      stepIndex: 0,
-      taskId: specLive.taskId,
-      tool: 'film.entity_spec',
-      title: `视觉规格 · ${entity.label}`,
-      status: specLive.status,
-      phaseId: specDesc.phaseId,
-      phaseTitle: specDesc.phaseTitle,
-      gate: specDesc.gate,
-      artifactRef: specDesc.artifactRef,
-    });
-    if (stopAfter === 'film.entity_spec') continue;
+      name: entity.label,
+      __chatContext: { sessionId, messageId },
+    },
+    idempotencyKey: `chat:${sessionId}:${messageId}:master:spec:${entity.targetKind}:${entity.targetId}`,
+  });
+  const specLive = taskStore.getTask(specTask.taskId) || specTask;
+  const specDesc = buildPlanStepDescriptor('film.entity_spec', {
+    targetKind: entity.targetKind,
+    targetId: entity.targetId,
+    name: entity.label,
+  });
+  const expandedSteps: PlanStepRecord[] = [{
+    stepIndex: 0,
+    taskId: specLive.taskId,
+    tool: 'film.entity_spec',
+    title: `视觉规格 · ${entity.label}`,
+    status: specLive.status,
+    phaseId: specDesc.phaseId,
+    phaseTitle: specDesc.phaseTitle,
+    gate: specDesc.gate,
+    artifactRef: specDesc.artifactRef,
+  }];
+  if (stopAfter === 'film.entity_spec') return expandedSteps;
 
-    const lookdevTask = await taskDispatcher.dispatch({
+  const lookdevTask = await taskDispatcher.dispatch({
+    projectId,
+    toolName: 'film.lookdev',
+    parentTaskId,
+    input: {
       projectId,
-      toolName: 'film.lookdev',
-      parentTaskId,
-      input: {
-        projectId,
-        targetKind: entity.targetKind,
-        targetId: entity.targetId,
-        name: entity.label,
-        __chatContext: { sessionId, messageId },
-      },
-      idempotencyKey: `chat:${sessionId}:${messageId}:master:lookdev:${entity.targetKind}:${entity.targetId}`,
-      dependsOnTaskIds: [specLive.taskId],
-    });
-    const lookdevLive = taskStore.getTask(lookdevTask.taskId) || lookdevTask;
-    const lookdevDesc = buildPlanStepDescriptor('film.lookdev', {
       targetKind: entity.targetKind,
       targetId: entity.targetId,
-    });
-    expandedSteps.push({
-      stepIndex: 0,
-      taskId: lookdevLive.taskId,
-      tool: 'film.lookdev',
-      title: `定妆出图 · ${entity.label}`,
-      status: lookdevLive.status,
-      phaseId: lookdevDesc.phaseId,
-      phaseTitle: lookdevDesc.phaseTitle,
-      gate: lookdevDesc.gate,
-      artifactRef: lookdevDesc.artifactRef,
-    });
-  }
+      name: entity.label,
+      __chatContext: { sessionId, messageId },
+    },
+    idempotencyKey: `chat:${sessionId}:${messageId}:master:lookdev:${entity.targetKind}:${entity.targetId}`,
+    dependsOnTaskIds: [specLive.taskId],
+  });
+  const lookdevLive = taskStore.getTask(lookdevTask.taskId) || lookdevTask;
+  const lookdevDesc = buildPlanStepDescriptor('film.lookdev', {
+    targetKind: entity.targetKind,
+    targetId: entity.targetId,
+    name: entity.label,
+  });
+  expandedSteps.push({
+    stepIndex: 0,
+    taskId: lookdevLive.taskId,
+    tool: 'film.lookdev',
+    title: `定妆出图 · ${entity.label}`,
+    status: lookdevLive.status,
+    phaseId: lookdevDesc.phaseId,
+    phaseTitle: lookdevDesc.phaseTitle,
+    gate: lookdevDesc.gate,
+    artifactRef: lookdevDesc.artifactRef,
+  });
   return expandedSteps;
 }
 

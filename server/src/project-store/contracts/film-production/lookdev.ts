@@ -85,10 +85,4 @@ export const GlobalEntitiesSchema = z.object({
   locations: z.array(LocationSpecSchema).default([]),
 });
 
-export const ExtractedEntitiesSchema = GlobalEntitiesSchema.extend({
-  characters: z.array(GlobalEntitiesSchema.shape.characters.element.extend({
-    poseConstraint: PoseConstraintSchema,
-  })),
-});
-
 export type GlobalEntities = z.infer<typeof GlobalEntitiesSchema>;

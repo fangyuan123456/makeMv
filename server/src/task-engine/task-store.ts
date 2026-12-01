@@ -132,7 +132,8 @@ export class TaskStore extends EventEmitter {
     const result: TaskRecord[] = [];
     for (const projectId of this.findProjectIds()) {
       for (const task of this.getTasksByProject(projectId)) {
-        if (task.recovery === 'restart' && (task.recoveryAttempts || 0) < 1) result.push(task);
+        if (task.aggregate) continue;
+      if (task.recovery === 'restart' && (task.recoveryAttempts || 0) < 1) result.push(task);
       }
     }
     return result;
@@ -165,7 +166,9 @@ export class TaskStore extends EventEmitter {
       const t = this.tasks.get(id);
       if (t) {
         // 自愈门禁：若状态为 running/pending，但活跃调度器中无此任务且创建已超 30s，说明进程上下文丢失，自动收敛为 failed
+        // 聚合任务容器没有独立执行线程，天然不在调度器中，不能按僵尸任务回收
         if (
+          !t.aggregate &&
           (t.status === 'running' || t.status === 'pending') &&
           this.activeChecker &&
           !this.activeChecker(t.taskId) &&
@@ -217,8 +220,11 @@ export class TaskStore extends EventEmitter {
       if (item.status === 'running' || item.status === 'pending') {
         item.status = 'failed';
         recordTaskFailure(item, '服务重启中断，任务已终止，可重新触发渲染', 'system_interrupted');
-        item.recovery = 'restart';
-        item.recoveryAttempts = item.recoveryAttempts || 0;
+        // 聚合任务容器不是可派发工具，重启后只标记为中断，由子任务各自恢复，不能重放容器本身
+        if (!item.aggregate) {
+          item.recovery = 'restart';
+          item.recoveryAttempts = item.recoveryAttempts || 0;
+        }
         item.completedAt = item.completedAt || Date.now();
         if (item.startedAt) item.durationMs = item.completedAt - item.startedAt;
         hasZombieCleaned = true;

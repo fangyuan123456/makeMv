@@ -37,15 +37,6 @@ export const APPROVAL_GATE_TOOLS = new Set<string>([
   // 'game.assembly',
 ]);
 
-export function requiresManualApproval(intent: any): boolean {
-  if (!intent || typeof intent !== 'object') return false;
-  if (APPROVAL_GATE_TOOLS.size === 0) return false;
-  if (Array.isArray(intent.operations) && intent.operations.length > 0) {
-    return intent.operations.some((op: any) => APPROVAL_GATE_TOOLS.has(op?.tool));
-  }
-  return typeof intent.tool === 'string' && APPROVAL_GATE_TOOLS.has(intent.tool);
-}
-
 export function buildPlanStepDescriptor(
   toolName: string,
   params: Record<string, any> = {}
@@ -67,6 +58,12 @@ export function buildPlanStepDescriptor(
         ? params.targetKind
         : undefined;
     const targetId = typeof params.targetId === 'string' ? params.targetId : undefined;
+    const entityLabel =
+      typeof params.name === 'string' && params.name.trim()
+        ? params.name.trim()
+        : typeof params.entityLabel === 'string' && params.entityLabel.trim()
+        ? params.entityLabel.trim()
+        : undefined;
     const label =
       toolName === 'film.asset_manifest'
         ? '查看资产清单'
@@ -80,16 +77,22 @@ export function buildPlanStepDescriptor(
       label,
       ...(targetKind ? { targetKind } : {}),
       ...(targetId ? { targetId } : {}),
+      ...(entityLabel ? { entityLabel } : {}),
     };
   } else if (stage.endPhase === 'storyboard') {
     const clipId = typeof params.clipId === 'string' ? params.clipId : undefined;
     const shotId = typeof params.shotId === 'string' ? params.shotId : undefined;
+    const clipLabel =
+      typeof params.clipLabel === 'string' && params.clipLabel.trim()
+        ? params.clipLabel.trim()
+        : undefined;
     const label = toolName === 'film.shooting_script' ? '查看分幕台本' : shotId ? `定位到 ${shotId}` : '查看分镜';
     artifactRef = {
       tab: 'visual',
       label,
       targetKind: toolName === 'film.shooting_script' ? 'clip' : 'shot',
       ...(clipId ? { clipId } : {}),
+      ...(clipLabel ? { clipLabel } : {}),
       ...(shotId ? { shotId } : {}),
     };
   } else {

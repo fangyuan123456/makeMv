@@ -7,7 +7,11 @@ import { taskDispatcher, taskStore, partitionPlanWaves } from '../task-engine/in
 import type { TaskRecord } from '../task-engine/types.js';
 import { computeProjectStaleMap } from '../project-store/freshness.js';
 import { ProjectStore } from '../project-store/ProjectStore.js';
-import { expandLookdevPhaseSteps } from './domains/lookdev.js';
+import {
+  expandNextEntityStep,
+  getPendingLookdevEntities,
+  type LookdevEntityRef,
+} from './domains/lookdev.js';
 import {
   expandStoryboardPhaseSteps,
   expandNextShotStep,
@@ -33,10 +37,12 @@ import {
   hydratePlanSteps,
   isPlanStepTerminal,
 } from './summary-runner.js';
+import { runCheckpointFollowUp } from './checkpoint-runner.js';
 import type {
   ConversationMessage,
   ParsedIntentResult,
   PlanScope,
+  PlanStepArtifactRef,
   PlanStepRecord,
   SessionActionIntent,
 } from './types.js';
@@ -45,6 +51,49 @@ const masterPlanAdvancing = new Set<string>();
 
 function isPlaceholderTaskId(taskId?: string): boolean {
   return Boolean(taskId && taskId.startsWith('pending_phase_'));
+}
+
+function entityRefOfStep(step: PlanStepRecord): string | undefined {
+  const input = taskStore.getTask(step.taskId)?.input as any;
+  return input?.targetId ? `${input.targetKind}:${input.targetId}` : undefined;
+}
+
+/** 资产清单已就绪、但还没派发过 spec 步骤的第一个实体；串行展开与停点判定共用 */
+function findNextPendingEntity(
+  steps: PlanStepRecord[],
+  projectId: string,
+  onlyStale?: boolean,
+  staleMap?: ReturnType<typeof computeProjectStaleMap> | null,
+  targetEntities?: string[]
+): LookdevEntityRef | undefined {
+  const dispatched = new Set(
+    steps.filter((s) => s.tool === 'film.entity_spec').map(entityRefOfStep).filter(Boolean)
+  );
+  return getPendingLookdevEntities({ projectId, onlyStale, staleMap, targetEntities }).find(
+    (e) => !dispatched.has(`${e.targetKind}:${e.targetId}`)
+  );
+}
+
+/**
+ * 清单步骤的 artifactRef 挂上实体名单，供前端在实体步骤尚未派发时先渲染全部实体。
+ * 与编排器展开共用 targetEntities 过滤：意图指定了几个角色就挂几个，
+ * 保证前端渲染范围和实际执行范围一致。
+ */
+function nextManifestRef(
+  step: PlanStepRecord,
+  projectId: string,
+  targetEntities?: string[]
+): PlanStepArtifactRef {
+  const base = step.artifactRef || { tab: 'visual' as const, label: '查看资产清单' };
+  const manifestEntities = getPendingLookdevEntities({ projectId, targetEntities }).map((e) => ({
+    targetKind: e.targetKind,
+    targetId: e.targetId,
+    label: e.label,
+  }));
+  return {
+    ...base,
+    ...(manifestEntities.length > 0 ? { entities: manifestEntities } : {}),
+  };
 }
 
 /** 范围里的幕序号在剧本落盘后才对应得到具体幕，这里做延迟解析；显式幕 id 优先 */
@@ -111,12 +160,40 @@ function finalizePlanAtStop(
     );
   const reindexed = reindexSteps(next);
   const aggregate = computePlanAggregate(reindexed);
+
+  // 通用多轮检查点：当前停点还有后续目标时，暂存下一轮停点并把本轮计划封口，
+  // 由 checkpoint-runner 带最新上下文再进一轮意图识别；没有后续目标才真正收官。
+  const currentScope = message.metadata?.planScope as PlanScope | undefined;
+  const nextStop = currentScope?.followUps?.[0];
+  const nextScope: PlanScope | undefined = nextStop
+    ? {
+        ...currentScope,
+        stopAfter: nextStop,
+        endTool: nextStop,
+        endPhase: findStageByTool(nextStop).endPhase,
+        followUps: currentScope?.followUps?.slice(1) || [],
+      }
+    : undefined;
+  const nextMetadata: Record<string, any> = {
+    ...message.metadata,
+    ...(planPhases.length > 0 ? { planPhases } : {}),
+    ...(nextScope
+      ? {
+          planScope: nextScope,
+          masterPlanStopped: true,
+          followUpStatus: 'pending',
+          summaryStatus: 'completed',
+        }
+      : {}),
+  };
+
   session.updateMessage(message.id, {
     planSteps: reindexed,
     ...aggregate,
-    ...(planPhases.length > 0 ? { metadata: { ...message.metadata, planPhases } } : {}),
+    metadata: nextMetadata,
   });
   if (message.taskId) taskDispatcher.syncPlanTaskAggregate(message.taskId, aggregate);
+  if (nextScope) void runCheckpointFollowUp(projectId, sessionId, message.id, stopTool);
   return true;
 }
 
@@ -226,7 +303,13 @@ export async function dispatchApprovedIntent(
         ? hydratePlanSteps(prevPausedMaster.planSteps).filter((s) => {
             const idx = stageIndexOfPhase(s.phaseId);
             return idx >= 0 && idx < targetPhaseIdx && s.status === 'completed';
-          })
+          }).map((s) =>
+            // 缩范围到部分实体时，继承来的清单步骤要按新 scope 重挂名单，
+            // 否则前端仍渲染上一轮的全量实体
+            s.tool === 'film.asset_manifest' && effectiveScope?.targetEntities?.length
+              ? { ...s, artifactRef: nextManifestRef(s, session.projectId, effectiveScope.targetEntities) }
+              : s
+          )
         : [];
       const trailingPlaceholders = effectiveScope?.endPhase
         ? buildTrailingPhasePlaceholders(targetPhaseId, effectiveScope.endPhase)
@@ -415,7 +498,7 @@ function reindexSteps(steps: PlanStepRecord[]): PlanStepRecord[] {
   return steps.map((step, idx) => ({ ...step, stepIndex: idx }));
 }
 
-async function advanceMasterPlanIfNeeded(
+export async function advanceMasterPlanIfNeeded(
   projectId: string,
   sessionId: string,
   messageId: string
@@ -459,7 +542,40 @@ async function advanceMasterPlanIfNeeded(
     const stopTool = resolvePlanStopTool(planScope);
     if (stopTool) {
       const stopSteps = steps.filter((s) => !isPlaceholderTaskId(s.taskId) && s.tool === stopTool);
-      if (stopSteps.length > 0 && stopSteps.every((s) => s.status === 'completed')) {
+      let reachedStop = stopSteps.length > 0 && stopSteps.every((s) => s.status === 'completed');
+      // 镜头级停点必须按「范围内所有镜头」判断，不能因为单个镜头完成就提前收官
+      if (reachedStop && (stopTool === 'film.shot_motion_prompt' || stopTool === 'film.shot_video')) {
+        const targetClips = getTargetStoryboardClipIds({
+          projectId,
+          targetClipIds: resolveTargetClipIds(projectId, planScope),
+          onlyStale: planScope.onlyStale,
+          staleMap,
+        });
+        const expectedShotIds = new Set<string>();
+        for (const clipId of targetClips) {
+          for (const shot of getClipShots(projectId, clipId)) {
+            if (planScope.onlyStale && shot.videoUrl && !staleMap?.clips?.[clipId]) continue;
+            if (planScope.targetShotIds?.length && !planScope.targetShotIds.includes(shot.shotId)) continue;
+            if (shot.shotId) expectedShotIds.add(shot.shotId);
+          }
+        }
+        const completedShotIds = new Set(
+          stopSteps
+            .filter((s) => s.status === 'completed')
+            .map((s) => (taskStore.getTask(s.taskId)?.input as any)?.shotId)
+            .filter((id): id is string => Boolean(id))
+        );
+        reachedStop =
+          expectedShotIds.size === 0 || [...expectedShotIds].every((id) => completedShotIds.has(id));
+      }
+      // 定妆级停点：逐个实体展开，只有所有实体都完成、且没有待展开实体时才收官
+      if (reachedStop && (stopTool === 'film.entity_spec' || stopTool === 'film.lookdev')) {
+        const pending = findNextPendingEntity(
+          steps, projectId, planScope.onlyStale, staleMap, planScope.targetEntities
+        );
+        if (pending) reachedStop = false;
+      }
+      if (reachedStop) {
         return finalizePlanAtStop(projectId, sessionId, messageId, stopTool) ? false : true;
       }
     }
@@ -479,6 +595,11 @@ async function advanceMasterPlanIfNeeded(
         idempotencyKey: `chat:${sessionId}:${message.id}:master:manifest`,
       });
       const live = taskStore.getTask(task.taskId) || task;
+      // 清单落盘即把全量实体名单挂到该步骤的 artifactRef，前端据此先把所有实体渲染成待执行，
+      // 而不是等每个实体的步骤派发后才逐个出现
+      const manifestRefBase = nextManifestRef(
+        steps[manifestPlaceholderIdx], projectId, planScope.targetEntities
+      );
       const next = [...steps];
       next[manifestPlaceholderIdx] = {
         ...next[manifestPlaceholderIdx],
@@ -487,40 +608,65 @@ async function advanceMasterPlanIfNeeded(
         ...(live.progress ? { progress: live.progress } : {}),
         ...(live.durationMs !== undefined ? { durationMs: live.durationMs } : {}),
         ...(live.error ? { error: live.error } : {}),
+        artifactRef: manifestRefBase,
       };
       persistSteps(next);
       if (live.status !== 'completed') return true;
       return advanceMasterPlanIfNeeded(projectId, sessionId, messageId);
     }
 
-    // 2. 资产清单完成 -> 动态展开所有实体规格 (Wave 1) + 定妆出图 (Wave 2)
+    // 2. 资产清单完成 -> 按实体逐一串行展开（实体N 视觉规格 -> 实体N 定妆 -> 下一实体）
     const manifestStepIdx = steps.findIndex((s) => s.tool === 'film.asset_manifest' && s.status === 'completed');
-    const hasLookdevEntities = steps.some((s) => s.tool === 'film.entity_spec' || s.tool === 'film.lookdev');
-    if (manifestStepIdx >= 0 && !hasLookdevEntities) {
-      const expandedSteps = await expandLookdevPhaseSteps({
-        projectId,
-        sessionId,
-        messageId: message.id,
-        parentTaskId,
-        onlyStale: planScope.onlyStale,
-        staleMap,
-        stopAfter: stageExpansionStopTool(planScope, 'phase_lookdev'),
-      });
-      if (expandedSteps.length > 0) {
-        const next = [
-          ...steps.slice(0, manifestStepIdx + 1),
-          ...expandedSteps,
-          ...steps.slice(manifestStepIdx + 1),
-        ];
-        persistSteps(next);
-        return true;
+    if (manifestStepIdx >= 0) {
+      const entitySteps = steps.filter((s) => s.tool === 'film.entity_spec' || s.tool === 'film.lookdev');
+      // 该实体仍有任务在 running/pending，等待收敛后再展开下一个
+      const entityHasActive = entitySteps.some(
+        (s) => s.status === 'running' || (s.status === 'pending' && !isPlaceholderTaskId(s.taskId))
+      );
+      if (!entityHasActive) {
+        const nextEntity = findNextPendingEntity(
+          steps, projectId, planScope.onlyStale, staleMap, planScope.targetEntities
+        );
+        if (nextEntity) {
+          const expandedSteps = await expandNextEntityStep({
+            projectId,
+            sessionId,
+            messageId: message.id,
+            parentTaskId,
+            entity: nextEntity,
+            stopAfter: stageExpansionStopTool(planScope, 'phase_lookdev'),
+          });
+          if (expandedSteps.length > 0) {
+            const next = [
+              ...steps.slice(0, manifestStepIdx + 1),
+              ...entitySteps,
+              ...expandedSteps,
+              ...steps.slice(manifestStepIdx + 1).filter((s) => s.tool !== 'film.entity_spec' && s.tool !== 'film.lookdev'),
+            ];
+            persistSteps(next);
+            return true;
+          }
+        }
       }
     }
 
     // 3. 阶段 2 定妆完成 -> 按幕逐一串行推进（第 N 幕台本 -> 第 N 幕全部分镜视频 -> 再进第 N+1 幕）
+    // 新计划可能直接从分镜阶段起步（定妆在上一张计划里已完成），此时用台本步骤/占位步骤判定上游已就绪
     const lookdevSteps = steps.filter((s) => s.phaseId === 'phase_lookdev');
-    const lookdevAllDone = lookdevSteps.length > 0 && lookdevSteps.every((s) => s.status === 'completed');
     const storyboardPlaceholderIdx = steps.findIndex((s) => s.taskId === 'pending_phase_storyboard_script');
+    const hasCompletedScript = steps.some(
+      (s) => s.tool === 'film.shooting_script' && s.status === 'completed'
+    );
+    const hasCompletedShot = steps.some(
+      (s) =>
+        (s.tool === 'film.shot_motion_prompt' || s.tool === 'film.shot_video') &&
+        s.status === 'completed'
+    );
+    const lookdevAllDone =
+      (lookdevSteps.length > 0 && lookdevSteps.every((s) => s.status === 'completed')) ||
+      hasCompletedScript ||
+      hasCompletedShot ||
+      storyboardPlaceholderIdx >= 0;
     if (lookdevAllDone) {
       const targetClips = getTargetStoryboardClipIds({
         projectId,
@@ -546,7 +692,11 @@ async function advanceMasterPlanIfNeeded(
         for (let i = 0; i < steps.length; i++) {
           const s = steps[i];
           if (stopAtShootingScript) break;
-          if (s.tool !== 'film.shooting_script' || s.status !== 'completed') continue;
+          const isScriptAnchor = s.tool === 'film.shooting_script' && s.status === 'completed';
+          const isShotAnchor =
+            (s.tool === 'film.shot_motion_prompt' || s.tool === 'film.shot_video') &&
+            s.status === 'completed';
+          if (!isScriptAnchor && !isShotAnchor) continue;
           const clipId = getStepClipId(s);
           if (!clipId) continue;
 
@@ -581,6 +731,7 @@ async function advanceMasterPlanIfNeeded(
           const nextShot = allShots.find((shot) => {
             const shotId = shot?.shotId;
             if (!shotId || dispatchedShotIds.has(shotId)) return false;
+            if (planScope.targetShotIds?.length && !planScope.targetShotIds.includes(shotId)) return false;
             if (planScope.onlyStale && shot.videoUrl && !staleMap?.clips?.[clipId]) return false;
             return true;
           });
@@ -596,9 +747,11 @@ async function advanceMasterPlanIfNeeded(
               shotTitle: nextShot.title,
             });
             if (shotSteps.length > 0) {
+              // 锚点本身可能是镜头步骤：前面已保留的不再重复插入，避免 motion/video 出现两份
+              const keptBefore = new Set(steps.slice(0, i + 1).map((step) => step.taskId));
               const next = [
                 ...steps.slice(0, i + 1),
-                ...clipShotSteps, // 保留已存在的镜头步骤（已展开部分）
+                ...clipShotSteps.filter((cs) => !keptBefore.has(cs.taskId)), // 已展开的同幕镜头
                 ...shotSteps,     // 追加新展开的一个镜头
                 ...steps.slice(i + 1).filter(
                   (other) =>
@@ -618,7 +771,12 @@ async function advanceMasterPlanIfNeeded(
         // 3b. 若前面已派发的分幕的所有镜头视频均已完成，派发下一幕的摄制台本
         const dispatchedClipIds = new Set(
           steps
-            .filter((s) => s.tool === 'film.shooting_script')
+            .filter(
+              (s) =>
+                s.tool === 'film.shooting_script' ||
+                s.tool === 'film.shot_motion_prompt' ||
+                s.tool === 'film.shot_video'
+            )
             .map((s) => getStepClipId(s))
             .filter((id): id is string => Boolean(id))
         );

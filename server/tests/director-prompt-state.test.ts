@@ -78,11 +78,11 @@ test('scope is normalized: stopAfter folds into a stop tool, and narrowing drops
     assert.deepEqual(narrowed.planScope, { endPhase: 'lookdev' });
     assert.equal(narrowed.planPhases, undefined);
 
-    // stopAfter 折算为 endTool + endPhase
-    assert.deepEqual(f.session.resolve({ action: 'approve', planScope: { stopAfter: 'test.tool' } }).planScope, {
-      endTool: 'test.tool', endPhase: 'game',
+    // stopAfter 折算为 endTool + endPhase（停点只认流水线登记值）
+    assert.deepEqual(f.session.resolve({ action: 'approve', planScope: { stopAfter: 'film.lookdev' } }).planScope, {
+      endTool: 'film.lookdev', endPhase: 'lookdev',
     });
-    assert.throws(() => f.session.resolve({ action: 'approve', planScope: { stopAfter: 'film.lookdev' } }), /不支持工序/);
+    assert.throws(() => f.session.resolve({ action: 'approve', planScope: { stopAfter: 'test.tool' } }), /不支持停点/);
   } finally { f.cleanup(); }
 });
 
@@ -91,9 +91,9 @@ test('vertical scope is kept as act ordinals until the screenplay exists', () =>
   try {
     const proposed = f.session.resolve({
       action: 'propose', title: '第一幕试做', operations: [{ tool: 'test.tool', title: '任务', params: { value: 2 } }],
-      planScope: { targetActs: [1, 3], stopAfter: 'test.tool' },
+      planScope: { targetActs: [1, 3], stopAfter: 'film.shooting_script' },
     });
-    assert.deepEqual(proposed.planScope, { endTool: 'test.tool', endPhase: 'game', targetActs: [1, 3] });
+    assert.deepEqual(proposed.planScope, { endTool: 'film.shooting_script', endPhase: 'storyboard', targetActs: [1, 3] });
 
     ProjectStore.getInstance().setArtifact(f.projectId, 'screenplay_json', {
       clips: [{ id: 'c1' }, { id: 'c1.1' }, { id: 'c2' }],
@@ -115,9 +115,9 @@ test('invalidation is exposed only for user turns with a pending proposal', () =
   const schema = createIntentTools(specs, false, true)!.emit_director_intent.inputSchema;
   assert.equal(schema.safeParse({ action: 'chat_only', reply: '请澄清', invalidatePendingProposal: true }).success, true);
   assert.equal(schema.safeParse({ action: 'approve', reply: '执行', invalidatePendingProposal: true }).success, false);
-  // 放行可以带范围缩范围；工序不在编目里直接判非法
-  assert.equal(schema.safeParse({ action: 'approve', reply: '先出剧本', planScope: { stopAfter: 'test.tool', targetActs: [1] } }).success, true);
-  assert.equal(schema.safeParse({ action: 'approve', reply: '执行', planScope: { stopAfter: 'film.lookdev' } }).success, false);
+  // 放行可以带范围缩范围；停点必须取流水线登记值，假工序直接判非法
+  assert.equal(schema.safeParse({ action: 'approve', reply: '先出剧本', planScope: { stopAfter: 'film.shooting_script', targetActs: [1] } }).success, true);
+  assert.equal(schema.safeParse({ action: 'approve', reply: '执行', planScope: { stopAfter: 'test.tool' } }).success, false);
   assert.equal(schema.safeParse({ action: 'approve', reply: '执行', operations: [{ tool: 'test.tool', title: 'x', params: {} }] }).success, false);
   const systemSchema = createIntentTools(specs, true, true)!.emit_director_intent.inputSchema;
   assert.equal(systemSchema.parse({ action: 'chat_only', reply: '复盘', invalidatePendingProposal: true }).invalidatePendingProposal, undefined);

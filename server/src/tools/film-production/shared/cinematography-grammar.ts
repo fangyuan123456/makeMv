@@ -1,4 +1,4 @@
-import { getSkillPrompt, loadBuiltinMastraSkills, formatSkillActivation, getSkillsForStage } from '../../../skills/index.js';
+import { getSkillsForStage } from '../../../skills/index.js';
 
 export { getSkillsForStage };
 
@@ -13,15 +13,6 @@ export const CINEMATIC_KEYFRAME_NEGATIVE_PROMPT =
 export const CINEMATIC_CONTINUITY_LOCK =
   '沿用项目与参考资产的视觉风格；同一连续场景保持角色身份、道具状态与空间关系一致。' +
   '光照随时间、场景和机位合理变化；构图、材质与色彩服从本镜头要求。';
-
-/**
- * 动态加载项目内置技能库中的领域知识（遵循 Mastra 官方技能规约与格式化器）
- */
-export function getCinematicSkill(skillName: string): string {
-  const skills = loadBuiltinMastraSkills();
-  const s = skills.get(skillName);
-  return s ? formatSkillActivation(s) : getSkillPrompt(skillName);
-}
 
 export const CINEMATIC_TEMPORAL_DYNAMICS_SPEC = `【视频时序与景别动能分级准则（Cinematic LOD Motion SSOT）】：
 1. 【时长匹配】：纯定场交代 2.0~2.5s（运镜与环境流）；剧情动作与走位 3.5~5.0s（完整骨骼动作链）。

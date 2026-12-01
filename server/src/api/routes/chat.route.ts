@@ -12,10 +12,8 @@ import { DirectorAgent } from '../../director/director.js';
 import { AgentSessionStore } from '../../director/session-store.js';
 import { dispatchApprovedIntent } from '../../director/plan-orchestrator.js';
 import { recoverPendingSummaries } from '../../director/summary-runner.js';
-import type {
-  ChatImageAttachment,
-  StudioActiveTab,
-} from '../../director/types.js';
+import { recoverPendingCheckpoints } from '../../director/checkpoint-runner.js';
+import type { ChatImageAttachment } from '../../director/types.js';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { MediaResolver } from '../../media/MediaResolver.js';
 import { sendSuccess, sendError } from '../helpers.js';
@@ -96,6 +94,7 @@ chatRouter.get('/sessions/:sessionId', (req, res) => {
 
   try {
     recoverPendingSummaries(projectId, sessionId);
+    recoverPendingCheckpoints(projectId, sessionId);
     const messages = new AgentSessionStore(projectId, sessionId).getMessages();
     sendSuccess(res, messages, '获取会话历史成功');
   } catch (err: any) {
@@ -125,7 +124,7 @@ chatRouter.post('/sessions/:sessionId/proposals/:proposalId/approve', async (req
 });
 
 async function streamSessionHandler(req: any, res: any, targetSessionId: string) {
-  const { projectId, message, focus, attachments, activeTab } = req.body || {};
+  const { projectId, message, focus, attachments } = req.body || {};
 
   if (!projectId || typeof projectId !== 'string') {
     return sendError(res, 400, '缺少有效参数: projectId (字符串)');
@@ -146,8 +145,6 @@ async function streamSessionHandler(req: any, res: any, targetSessionId: string)
     return sendError(res, 400, '缺少有效消息文本或图片附件');
   }
   const effectiveMessage = cleanMessage || '请查看我发送的图片，结合当前制片阶段给出你的专业观察与建议。';
-  const parsedTab: StudioActiveTab | undefined =
-    activeTab === 'planner' || activeTab === 'visual' || activeTab === 'game' ? activeTab : undefined;
 
   // 设置 SSE 响应头
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -176,18 +173,8 @@ async function streamSessionHandler(req: any, res: any, targetSessionId: string)
       sessionId: targetSessionId,
       message: effectiveMessage,
       attachments: validAttachments.length > 0 ? validAttachments : undefined,
-      activeTab: parsedTab,
       focus: validFocus,
       abortSignal: abortController.signal,
-      onRoute: (routeEvent) => {
-        emitSseEvent({
-          type: 'route',
-          routedAgent: routeEvent.routedAgent,
-          ...(routeEvent.clipId ? { clipId: routeEvent.clipId } : {}),
-          reason: routeEvent.reason,
-          source: routeEvent.source,
-        });
-      },
       onTextChunk: (chunk) => emitSseEvent({ type: 'text', chunk }),
     });
 
@@ -198,7 +185,6 @@ async function streamSessionHandler(req: any, res: any, targetSessionId: string)
       cleanText: finalResult.cleanText,
       intent: finalResult.intent,
       messageId: finalResult.messageId,
-      routedAgent: finalResult.routedAgent,
       ...(finalResult.clipId ? { clipId: finalResult.clipId } : {}),
       task: finalResult.task,
       dispatchError: finalResult.dispatchError,

@@ -239,6 +239,14 @@ function isPlaceholderTaskId(taskId?: string): boolean {
   return Boolean(taskId && taskId.startsWith('pending_phase_'));
 }
 
+/**
+ * 是否仍在等待服务重启自动重跑。口径必须与 TaskStore.listRestartRecoverableTasks 一致：
+ * recoveryAttempts 已达上限的任务不会再被恢复，应按真实状态视为终态，否则复盘会永远卡在 pending。
+ */
+function isRestartPending(live: TaskRecord): boolean {
+  return live.recovery === 'restart' && (live.recoveryAttempts || 0) < 1;
+}
+
 export function isPlanStepTerminal(status?: string, taskId?: string): boolean {
   if (status !== 'completed' && status !== 'failed' && status !== 'cancelled') {
     return false;
@@ -246,7 +254,7 @@ export function isPlanStepTerminal(status?: string, taskId?: string): boolean {
   if (!taskId) return true;
   const live = taskStore.getLatestTask(taskId) || taskStore.getTask(taskId);
   if (!live) return true;
-  if (live.recovery === 'restart') return false;
+  if (isRestartPending(live)) return false;
   if (live.taskId !== taskId) {
     return live.status === 'completed' || live.status === 'failed' || live.status === 'cancelled';
   }
@@ -266,7 +274,7 @@ export function hydratePlanSteps(
     }
     const live = taskStore.getLatestTask(step.taskId) || taskStore.getTask(step.taskId);
     if (!live) return step;
-    const effectiveStatus = live.recovery === 'restart' ? 'pending' : live.status;
+    const effectiveStatus = isRestartPending(live) ? 'pending' : live.status;
     return {
       ...step,
       taskId: live.taskId,

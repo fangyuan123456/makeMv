@@ -15,6 +15,12 @@ export interface PlanStepArtifactRef {
   label: string;
   targetKind?: 'character' | 'location' | 'item' | 'shot' | 'clip' | 'screenplay' | 'prd' | 'game';
   targetId?: string;
+  /** 实体显示名（角色/场景/道具），由服务端随步骤给出，客户端不再从标题反解 */
+  entityLabel?: string;
+  /** 分幕显示名（第 N 幕 · 幕标题），由服务端随步骤给出，客户端不再从标题反解 */
+  clipLabel?: string;
+  /** 资产清单步骤携带的全量实体名单，供前端在实体步骤尚未派发时先渲染全部实体 */
+  entities?: Array<{ targetKind: string; targetId: string; label: string }>;
   clipId?: string;
   shotId?: string;
 }
@@ -52,22 +58,12 @@ export interface ChatImageAttachment {
   name?: string;
 }
 
-export type RoutedAgentRole = 'planner' | 'lookdev' | 'storyboard' | 'game' | 'router' | 'generic';
-
 export type StudioActiveTab = 'planner' | 'visual' | 'game';
-
-export interface RouteEventInfo {
-  routedAgent: RoutedAgentRole;
-  clipId?: string;
-  reason?: string;
-  source?: string;
-}
 
 export interface ConversationMessage<TIntent = any> {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
-  routedAgent?: RoutedAgentRole;
   clipId?: string;
   /** 开跑前言对白（方案锁定、授权开跑时的前置说明，与卡片上方对白绑定） */
   leadInSpeech?: string;
@@ -109,11 +105,9 @@ export interface StreamConversationOptions {
   message: string;
   attachments?: ChatImageAttachment[];
   focus?: AgentFocusContext;
-  activeTab?: StudioActiveTab;
   abortSignal?: AbortSignal;
-  onRoute?: (info: RouteEventInfo) => void;
   onTextChunk?: (chunk: string) => void;
-  onDone?: (doneInfo?: Partial<RouteEventInfo>) => void | Promise<void>;
+  onDone?: () => void | Promise<void>;
   onError?: (err: Error) => void;
 }
 
@@ -143,7 +137,6 @@ export class DirectorConversationClient<TIntent = any> {
         id: h.id || `msg_${Math.random().toString(36).slice(2, 6)}`,
         role: h.role === 'user' ? 'user' : h.role === 'system' ? 'system' : 'assistant',
         content: h.content || '',
-        routedAgent: h.routedAgent,
         clipId: h.clipId,
         leadInSpeech: h.leadInSpeech,
         postSummarySpeech: h.postSummarySpeech,
@@ -212,7 +205,7 @@ export class DirectorConversationClient<TIntent = any> {
       options.onError?.(new Error('未选择有效项目'));
       return;
     }
-    const { message, attachments, focus, activeTab, onRoute, onTextChunk, onDone, onError } = options;
+    const { message, attachments, focus, onTextChunk, onDone, onError } = options;
     const url = `${API_BASE}/chat/sessions/${encodeURIComponent(this.sessionId)}/stream`;
 
     try {
@@ -225,7 +218,6 @@ export class DirectorConversationClient<TIntent = any> {
           message,
           ...(attachments?.length ? { attachments } : {}),
           ...(focus ? { focus } : {}),
-          ...(activeTab ? { activeTab } : {}),
         }),
       });
 
@@ -259,21 +251,11 @@ export class DirectorConversationClient<TIntent = any> {
           } catch {
             continue;
           }
-          if (event.type === 'route' && event.routedAgent) {
-            onRoute?.({
-              routedAgent: event.routedAgent,
-              clipId: event.clipId,
-              reason: event.reason,
-              source: event.source,
-            });
-          } else if (event.type === 'text' && typeof event.chunk === 'string') {
+          if (event.type === 'text' && typeof event.chunk === 'string') {
             onTextChunk?.(event.chunk);
           } else if (event.type === 'done') {
             receivedDone = true;
-            await onDone?.({
-              routedAgent: event.routedAgent,
-              clipId: event.clipId,
-            });
+            await onDone?.();
           } else if (event.type === 'error') {
             throw new Error(event.error || '会话推演出错');
           }

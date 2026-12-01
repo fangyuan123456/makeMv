@@ -9,6 +9,16 @@ interface ProposalCardProps {
   accentClassName?: string;
 }
 
+const SHOT_TOOLS = new Set(['film.shot_motion_prompt', 'film.shot_video']);
+
+interface DisplayRow {
+  key: string;
+  title: string;
+  tool?: string;
+  group?: boolean;
+  detail?: string;
+}
+
 export const ProposalCard: React.FC<ProposalCardProps> = ({
   proposal,
   onApprove,
@@ -24,16 +34,39 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
       : undefined;
   const isMultiPhase = Boolean(planPhases);
 
+  // 镜头工序（动态提示词 + 视频渲染）在方案卡上收敛成一行「视频生成」：
+  // 台本未提取前镜头清单不确定，逐镜列出既有误导又会用旧镜头编号。
+  const shotOps = operations.filter((op: any) => SHOT_TOOLS.has(op.tool));
+  const plainOps = operations.filter((op: any) => !SHOT_TOOLS.has(op.tool));
+  const displayRows: DisplayRow[] = plainOps.map((op: any, i: number) => ({
+    key: `plain-${i}`,
+    title: op.title || `步骤 ${i + 1}`,
+    tool: op.tool,
+  }));
+  const scriptPending = plainOps.some((op: any) => op.tool === 'film.shooting_script');
+  const scopeEndTool = proposal.planScope?.endTool as string | undefined;
+  const scopeReachesVideo =
+    scopeEndTool === 'film.shot_video' || scopeEndTool === 'film.shot_motion_prompt';
+  // 有镜头步骤就收敛成一行；本轮重提台本且范围到视频时，镜头由编排器台本后续跑，也要给出占位行
+  if (shotOps.length > 0 || (scopeReachesVideo && scriptPending)) {
+    displayRows.push({
+      key: 'video-generation',
+      title: '视频生成',
+      group: true,
+      detail: scriptPending ? '台本提取后逐镜展开' : '逐镜动态推演 + 视频渲染',
+    });
+  }
+
   const singleStepDiffers =
     !isMultiPhase &&
-    operations.length === 1 &&
-    operations[0]?.title &&
-    operations[0].title !== title;
+    displayRows.length === 1 &&
+    displayRows[0]?.title &&
+    displayRows[0].title !== title;
 
   const badgeText = planPhases
     ? `联合计划 · ${planPhases.length} 阶段`
-    : operations.length > 1
-    ? `执行计划 · ${operations.length} 步`
+    : displayRows.length > 1
+    ? `执行计划 · ${displayRows.length} 步`
     : '待确认方案';
 
   return (
@@ -66,22 +99,27 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
 
         {planPhases ? (
           <PlanHierarchyTree planPhases={planPhases} />
-        ) : operations.length > 1 ? (
+        ) : displayRows.length > 1 ? (
           <div className="rounded-lg border border-slate-200/80 bg-white divide-y divide-slate-100 max-h-48 overflow-y-auto">
-            {operations.map((op: any, index: number) => (
+            {displayRows.map((row, index) => (
               <div
-                key={index}
+                key={row.key}
                 className="flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-[11px] text-slate-700"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-4 h-4 rounded bg-slate-100 text-slate-500 font-mono text-[10px] font-semibold flex items-center justify-center shrink-0">
                     {index + 1}
                   </span>
-                  <span className="truncate">{op.title || `步骤 ${index + 1}`}</span>
+                  <div className="min-w-0 leading-tight">
+                    <div className="truncate">{row.title}</div>
+                    {row.detail && (
+                      <div className="text-[10px] text-slate-400 truncate">{row.detail}</div>
+                    )}
+                  </div>
                 </div>
-                {op.tool && (
+                {row.tool && (
                   <span className="text-[10px] text-slate-400 font-mono shrink-0 hidden sm:inline">
-                    {op.tool}
+                    {row.tool}
                   </span>
                 )}
               </div>

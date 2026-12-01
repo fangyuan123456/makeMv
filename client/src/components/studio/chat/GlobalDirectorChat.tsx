@@ -3,17 +3,15 @@
  * 全局常驻自适应导演对话座舱（支持空态全屏居中 -> 产出后收缩至右侧常驻）
  *
  * 核心特性：
- * 1. 单轨连续时间线（sessionId = 'director'），按消息自带的 routedAgent/clipId 显示来源徽章；
- * 2. 顶部只读机器人指示器：随左侧页签/视口焦点/AI路由自动切换，无手动切换功能；
- * 3. 统一 Plan-and-Execute 联合计划模式：先审阅总方案卡片，批准后跨阶段自动推进。
+ * 1. 单轨连续时间线（sessionId = 'director'），全部气泡同属「总导演」，不再按域显示来源徽章；
+ * 2. 统一 Plan-and-Execute 联合计划模式：先审阅总方案卡片，批准后跨阶段自动推进。
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import type { TaskRecord } from '../../../types/index.js';
 import {
   UnifiedDirectorConversationClient,
   type PlanStepArtifactRef,
-  type RoutedAgentRole,
   type StudioActiveTab,
 } from '../../../lib/DirectorConversation.js';
 import { useDirectorChatFlow } from '../../../hooks/useDirectorChatFlow.js';
@@ -31,25 +29,8 @@ interface GlobalDirectorChatProps {
   onConversationActivity?: () => void;
 }
 
-const AGENT_BADGE_MAP: Record<
-  RoutedAgentRole,
-  { icon: string; name: string; colorClass: string }
-> = {
-  planner: { icon: '🎭', name: '故事总监', colorClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/80' },
-  lookdev: { icon: '🎨', name: '视觉定妆导演', colorClass: 'bg-amber-50 text-amber-700 border-amber-200/80' },
-  storyboard: { icon: '🎬', name: '分镜导演', colorClass: 'bg-sky-50 text-sky-700 border-sky-200/80' },
-  game: { icon: '🎮', name: '互动总装导演', colorClass: 'bg-emerald-50 text-emerald-700 border-emerald-200/80' },
-  router: { icon: '🧭', name: '总控路由器', colorClass: 'bg-purple-50 text-purple-700 border-purple-200/80' },
-  generic: { icon: '✨', name: 'AI 导演', colorClass: 'bg-slate-50 text-slate-700 border-slate-200/80' },
-};
-
-function formatAgentLabel(role?: RoutedAgentRole, clipId?: string): string {
-  const meta = AGENT_BADGE_MAP[role || 'planner'] || AGENT_BADGE_MAP.generic;
-  if (role === 'storyboard' && clipId) {
-    return `${meta.name} · ${clipId}`;
-  }
-  return meta.name;
-}
+/** 单 agent 会话：所有气泡同属一个对话主体，不再有「转交给某组导演」的叙事 */
+const DIRECTOR_LABEL = '总导演';
 
 function normalizeDisplayText(text: string): string {
   return text.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n');
@@ -65,8 +46,6 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
   onConversationActivity,
 }) => {
   const session = useMemo(() => new UnifiedDirectorConversationClient(projectId || ''), [projectId]);
-  const [routedState, setRoutedState] = useState<{ role: RoutedAgentRole; clipId?: string } | null>(null);
-  const suppressNextTabResetRef = useRef(false);
 
   const defaultWelcome =
     '你好，我是 MakeMv AI 总导演。你可以直接描述想创作的互动影游题材、世界观或核心冲突，我将为你制定覆盖剧本、视觉定妆、分镜摄制与游戏总装的联合制作计划。';
@@ -102,38 +81,7 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
     onRefreshProject,
     defaultWelcomeMessage: defaultWelcome,
     welcomeMessageId: 'director_welcome',
-    activeTab,
-    onRouteChange: (info) => {
-      suppressNextTabResetRef.current = true;
-      setRoutedState({ role: info.routedAgent, clipId: info.clipId });
-      setTimeout(() => {
-        suppressNextTabResetRef.current = false;
-      }, 0);
-    },
   });
-
-  // 左侧页签或视口焦点主动变化时，自适应重置当前只读机器人显示
-  useEffect(() => {
-    if (suppressNextTabResetRef.current) {
-      suppressNextTabResetRef.current = false;
-      return;
-    }
-    const focusClipId =
-      typeof activeFocus?.meta?.clipId === 'string' && activeFocus.meta.clipId
-        ? activeFocus.meta.clipId
-        : undefined;
-    if (activeTab === 'planner') {
-      setRoutedState({ role: 'planner' });
-    } else if (activeTab === 'game') {
-      setRoutedState({ role: 'game' });
-    } else if (activeTab === 'visual') {
-      if (focusClipId || activeFocus?.target?.kind === 'shot' || activeFocus?.location?.includes('分镜')) {
-        setRoutedState({ role: 'storyboard', clipId: focusClipId });
-      } else {
-        setRoutedState({ role: 'lookdev' });
-      }
-    }
-  }, [activeTab, activeFocus?.location, activeFocus?.target?.kind, activeFocus?.meta?.clipId]);
 
   // 当对话中产生了实际任务、提案或用户多轮交互时通知外层收缩全屏
   useEffect(() => {
@@ -144,9 +92,6 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
       onConversationActivity?.();
     }
   }, [messages, onConversationActivity]);
-
-  const currentRole = routedState?.role || (activeTab === 'game' ? 'game' : activeTab === 'visual' ? 'lookdev' : 'planner');
-  const currentMeta = AGENT_BADGE_MAP[currentRole] || AGENT_BADGE_MAP.generic;
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
@@ -310,7 +255,7 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                 msg: typeof messages[number],
                 options?: { hideSpeech?: boolean; hideProposal?: boolean }
               ) => {
-                const msgRoleName = formatAgentLabel(msg.routedAgent || currentRole, msg.clipId);
+                const msgRoleName = DIRECTOR_LABEL;
                 return (
                   <DirectorTaskCard
                     key={msg.id}
@@ -358,7 +303,7 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                     const isMasterPlan = Boolean(
                       msg.metadata?.masterPlan && Array.isArray(msg.planSteps) && msg.planSteps.length > 0
                     );
-                    const msgRoleName = msg.role === 'user' ? '创作者' : formatAgentLabel(msg.routedAgent || currentRole, msg.clipId);
+                    const msgRoleName = msg.role === 'user' ? '创作者' : DIRECTOR_LABEL;
                     const isCurrentProposalOwner = showPendingProposal && pendingProposalMsg?.id === msg.id;
 
                     if (isMasterPlan) {
@@ -498,7 +443,7 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                   {isStreaming && (
                     <div className="flex flex-col items-start space-y-1">
                       <span className="text-[10px] font-medium text-slate-400 px-1">
-                        {formatAgentLabel(currentRole, routedState?.clipId)}
+                        {DIRECTOR_LABEL}
                       </span>
                       <div className="max-w-[88%] p-3.5 rounded-2xl rounded-tl-xs bg-slate-50/90 border border-slate-200/80 text-xs text-slate-800 leading-relaxed shadow-2xs">
                         <div className="whitespace-pre-wrap">{normalizeDisplayText(streamingContent)}</div>

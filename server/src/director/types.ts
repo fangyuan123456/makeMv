@@ -8,6 +8,12 @@ export interface PlanStepArtifactRef {
   label: string;
   targetKind?: 'character' | 'location' | 'item' | 'shot' | 'clip' | 'screenplay' | 'prd' | 'game';
   targetId?: string;
+  /** 实体显示名（角色/场景/道具），由服务端随步骤给出，客户端不再从标题反解 */
+  entityLabel?: string;
+  /** 分幕显示名（第 N 幕 · 幕标题），由服务端随步骤给出，客户端不再从标题反解 */
+  clipLabel?: string;
+  /** 资产清单步骤携带的全量实体名单，供前端在实体步骤尚未派发时先渲染全部实体 */
+  entities?: Array<{ targetKind: string; targetId: string; label: string }>;
   clipId?: string;
   shotId?: string;
 }
@@ -110,7 +116,6 @@ export interface AgentStreamOptions<TIntent = any> {
   message: string;
   attachments?: ChatImageAttachment[];
   focus?: AgentFocusContext;
-  activeTab?: StudioActiveTab;
   routedAgent?: RoutedAgentRole;
   clipId?: string;
   skipUserMessagePersist?: boolean;
@@ -118,7 +123,6 @@ export interface AgentStreamOptions<TIntent = any> {
   targetMessageId?: string;
   abortSignal?: AbortSignal;
   onTextChunk?: (chunk: string) => void;
-  onDone?: (result: ParsedIntentResult<TIntent>) => void | Promise<void>;
   onError?: (err: Error) => void;
 }
 
@@ -183,17 +187,32 @@ export interface PlanScope {
    * 解析后折算为 endTool + endPhase 落库，编排器统一按 endTool（缺省取 endPhase 阶段末尾工序）判停。
    */
   stopAfter?: string;
+  /**
+   * 通用多轮检查点队列：当前 stopAfter 完成后，系统自动带着最新上下文再进一轮意图识别，
+   * 依次以队列中的下一道工序作为新停点。用于“先出台本，再渲染第一镜”这类依赖中间产物的请求。
+   */
+  followUps?: string[];
   /** 横向范围的阶段粒度别名：停在哪个阶段末尾 */
   endPhase?: PlanEndPhase;
   /** 与 stopAfter 同义的落库字段（支持停在大阶段内的具体小步） */
   endTool?: string;
   /** 若创作者指定仅推进特定分幕（如 ['clip_1']），则分镜阶段仅展开这些分幕 */
   targetClipIds?: string[];
+  /** 镜头级作用域：只推进指定 shotId（如创作者说“第一镜”时，台本落盘后才能解析出真实编号） */
+  targetShotIds?: string[];
+  /** 实体级作用域：只定妆指定实体（可填实体名、实体 ID 或戏份层级 primary/supporting/minor） */
+  targetEntities?: string[];
   /** 纵向范围按幕序号表达（第几幕，从 1 起）。剧本落盘前即可填写，编排时再对应到具体幕 */
   targetActs?: number[];
   /** 是否仅针对上游变更后标脏（stale）的下游资产做增量重排 */
   onlyStale?: boolean;
 }
+
+/**
+ * 有序计划数组的一项：编号（工序名/幕号）或名称（实体名）。
+ * 末项可以是意图识别子数组——当前序列跑完后，系统带最新上下文自动进下一轮。
+ */
+export type PlanEntry = string | PlanEntry[];
 
 export interface SessionActionIntent {
   /**
@@ -207,6 +226,8 @@ export interface SessionActionIntent {
   stage?: string;
   title: string;
   params: Record<string, any>;
+  /** 有序计划：元素为工序编号或实体/幕名称，末项可为下一轮意图识别子数组 */
+  plan?: PlanEntry[];
   operations?: Array<{ tool: string; title: string; params: Record<string, any> }>;
   planScope?: PlanScope;
   planPhases?: PlanPhasePreview[];

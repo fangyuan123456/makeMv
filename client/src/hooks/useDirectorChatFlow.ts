@@ -6,8 +6,6 @@ import type {
   ChatImageAttachment,
   BaseActionIntent,
   AgentFocusContext,
-  RouteEventInfo,
-  StudioActiveTab,
 } from '../lib/DirectorConversation.js';
 import { isConversationTaskRunning } from '../lib/taskUtils.js';
 import { cancelTask, retryTask } from '../lib/api.js';
@@ -37,8 +35,6 @@ export interface UseDirectorChatFlowOptions<TIntent extends BaseActionIntent = B
   welcomeMessageId?: string;
   mode?: 'lookdev' | 'storyboard' | 'planner' | string;
   clipId?: string;
-  activeTab?: StudioActiveTab;
-  onRouteChange?: (info: RouteEventInfo) => void;
 }
 
 export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActionIntent>(
@@ -52,13 +48,9 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
     focus: explicitFocus,
     defaultWelcomeMessage,
     welcomeMessageId = 'init_welcome',
-    activeTab,
-    onRouteChange,
   } = options;
   const onRefreshProjectRef = useRef(onRefreshProject);
   onRefreshProjectRef.current = onRefreshProject;
-  const onRouteChangeRef = useRef(onRouteChange);
-  onRouteChangeRef.current = onRouteChange;
   const contextFocus = useActiveFocus();
   const activeFocus = explicitFocus ?? contextFocus;
   const focusLabel = useMemo(() => formatFocusLabel(activeFocus), [activeFocus]);
@@ -474,19 +466,9 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
       message: text,
       attachments: attachmentsToSend.length ? attachmentsToSend : undefined,
       focus: activeFocus,
-      activeTab,
       abortSignal: abortController.signal,
-      onRoute: (info) => {
-        onRouteChangeRef.current?.(info);
-      },
       onTextChunk: (chunk) => setStreamingContent((prev) => prev + chunk),
-      onDone: async (doneInfo) => {
-        if (doneInfo?.routedAgent) {
-          onRouteChangeRef.current?.({
-            routedAgent: doneInfo.routedAgent,
-            clipId: doneInfo.clipId,
-          });
-        }
+      onDone: async () => {
         onRefreshProjectRef.current?.();
         await reloadHistory();
         setIsStreaming(false);
@@ -511,7 +493,7 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
         ]);
       },
     });
-  }, [inputText, pendingImages, isStreaming, isUploadingImage, isTaskRunning, projectId, session, activeFocus, activeTab, reloadHistory]);
+  }, [inputText, pendingImages, isStreaming, isUploadingImage, isTaskRunning, projectId, session, activeFocus, reloadHistory]);
 
   const handleApproveProposal = useCallback(async (proposalId: string) => {
     if (isStreaming || isApproving || isTaskRunning || !projectId) return;

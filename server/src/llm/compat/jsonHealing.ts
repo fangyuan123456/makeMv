@@ -14,8 +14,6 @@
  */
 
 import {
-  wrapLanguageModel,
-  type LanguageModelV1,
   type LanguageModelV1Middleware,
   type LanguageModelV1StreamPart,
 } from 'ai';
@@ -128,13 +126,6 @@ export const toolCallJsonHealingMiddleware: LanguageModelV1Middleware = {
     };
   },
 };
-
-export function withToolCallJsonHealingMiddleware(model: LanguageModelV1): LanguageModelV1 {
-  return wrapLanguageModel({
-    model,
-    middleware: toolCallJsonHealingMiddleware,
-  });
-}
 
 /**
  * 结构化对象生成（generateObject / object-json 模式）路径的 null 归一化。

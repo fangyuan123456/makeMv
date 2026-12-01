@@ -219,26 +219,6 @@ export function recordEntitySpecUpdated(
   saveFreshnessLedger(projectId, ledger);
 }
 
-/** 批量更新实体设定（资产提取完成后全量记账） */
-export function recordAllEntitySpecsUpdated(
-  projectId: string,
-  entities: Array<{ kind: EntityKind; id: string; label?: string }>
-): void {
-  if (!Array.isArray(entities) || entities.length === 0) return;
-  const ledger = readFreshnessLedger(projectId);
-  const now = Date.now();
-  if (!ledger.entitySpecsUpdatedAt) ledger.entitySpecsUpdatedAt = {};
-  for (const entity of entities) {
-    if (!entity.id) continue;
-    ledger.entitySpecsUpdatedAt[entity.id] = {
-      updatedAt: now,
-      label: entity.label || entity.id,
-      kind: entity.kind,
-    };
-  }
-  saveFreshnessLedger(projectId, ledger);
-}
-
 /** 分幕分镜拆解完成后记账（自动清除该分幕脏态） */
 export function recordStoryboardUpdated(projectId: string, clipIds: string[]): void {
   const ledger = readFreshnessLedger(projectId);
