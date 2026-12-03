@@ -59,6 +59,8 @@ export function StudioApp() {
   const initializedStageProjectRef = useRef<string | null>(null);
   const selectedProjectIdRef = useRef(currentProjectId);
   const projectRefreshRequestRef = useRef(0);
+  const projectRefreshInFlightRef = useRef<{ pid: string; promise: Promise<void> } | null>(null);
+  const pendingProjectRefreshRef = useRef(false);
   selectedProjectIdRef.current = currentProjectId;
 
   // 1. 初始化项目列表与会话路由判定（无参数时一律作为全新创作会话，绝不隐式回填旧项目）
@@ -109,21 +111,48 @@ export function StudioApp() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [currentProjectId]);
 
-  // 4. 加载当前项目数据与任务列表
-  const refreshCurrentProject = useCallback(async (pid: string) => {
-    const requestId = ++projectRefreshRequestRef.current;
-    try {
-      const [pData, tList] = await Promise.all([
-        fetchProject(pid).catch(() => null),
-        fetchTasks(pid).catch(() => []),
-      ]);
-      // 任务完成、手动编辑和初始化加载可能同时触发刷新。旧请求晚返回时不能覆盖新结果。
-      if (selectedProjectIdRef.current !== pid || requestId !== projectRefreshRequestRef.current) return;
-      setProjectData(pData);
-      setTasks((prev) => upsertTaskRecords(prev, tList));
-    } catch (err) {
-      console.error('[Studio] 刷新项目详情失败:', err);
+  // 4. 加载当前项目数据与任务列表（同项目 in-flight 合并，避免 2s 轮询在慢响应时反复作废旧请求造成活锁）
+  const refreshCurrentProject = useCallback((pid: string): Promise<void> => {
+    const inFlight = projectRefreshInFlightRef.current;
+    if (inFlight && inFlight.pid === pid) {
+      pendingProjectRefreshRef.current = true;
+      return inFlight.promise;
     }
+
+    const requestId = ++projectRefreshRequestRef.current;
+    const entry: { pid: string; promise: Promise<void> } = {
+      pid,
+      promise: Promise.resolve(),
+    };
+    const promise = (async () => {
+      try {
+        const [pData, tList] = await Promise.all([
+          fetchProject(pid).catch(() => null),
+          fetchTasks(pid).catch(() => null),
+        ]);
+        if (selectedProjectIdRef.current !== pid || requestId !== projectRefreshRequestRef.current) return;
+        if (pData) {
+          setProjectData(pData);
+        }
+        if (Array.isArray(tList)) {
+          setTasks((prev) => upsertTaskRecords(prev, tList));
+        }
+      } catch (err) {
+        console.error('[Studio] 刷新项目详情失败:', err);
+      } finally {
+        if (projectRefreshInFlightRef.current === entry) {
+          projectRefreshInFlightRef.current = null;
+        }
+        if (pendingProjectRefreshRef.current && selectedProjectIdRef.current === pid) {
+          pendingProjectRefreshRef.current = false;
+          void refreshCurrentProject(pid);
+        }
+      }
+    })();
+
+    entry.promise = promise;
+    projectRefreshInFlightRef.current = entry;
+    return promise;
   }, []);
 
   useEffect(() => {
@@ -142,6 +171,7 @@ export function StudioApp() {
 
     let disposed = false;
     let hasConnectedOnce = false;
+    let needsResyncOnOpen = false;
     let eventSource: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let lastActivityAt = Date.now();
@@ -152,11 +182,11 @@ export function StudioApp() {
 
     const handleConnected = () => {
       markAlive();
-      if (hasConnectedOnce) {
-        refreshCurrentProject(currentProjectId);
-      } else {
-        hasConnectedOnce = true;
+      if (hasConnectedOnce || needsResyncOnOpen) {
+        needsResyncOnOpen = false;
+        void refreshCurrentProject(currentProjectId);
       }
+      hasConnectedOnce = true;
     };
 
     const handleTaskEvent = (e: MessageEvent) => {
@@ -207,6 +237,7 @@ export function StudioApp() {
       es.addEventListener('task_event', handleTaskEvent);
       es.onerror = () => {
         if (disposed) return;
+        needsResyncOnOpen = true;
         // 代理返回 500/502 时浏览器会将 EventSource 永久置为 CLOSED，需手动重连
         if (es.readyState === EventSource.CLOSED) {
           closeCurrent();
@@ -215,21 +246,42 @@ export function StudioApp() {
       };
     };
 
-    // 心跳看门狗：后端每 15s 发 ping，超过 35s 毫无动静说明连接在后端重启/代理断连后已假死，强制重连并补拉
-    const watchdogTimer = setInterval(() => {
+    const ensureFreshConnection = () => {
       if (disposed) return;
-      if (Date.now() - lastActivityAt > 35000) {
-        console.warn('[SSE] 全局事件流心跳超时，自动重连并同步最新状态');
+      if (!eventSource || eventSource.readyState !== EventSource.OPEN || Date.now() - lastActivityAt > 15000) {
+        needsResyncOnOpen = true;
         closeCurrent();
         connect();
-        refreshCurrentProject(currentProjectId);
+        void refreshCurrentProject(currentProjectId);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        ensureFreshConnection();
+      }
+    };
+
+    // 心跳看门狗：后端每 15s 发 ping，超过 25s 无响应说明连接在后端重启/代理断连后已假死，强制重连并补拉
+    const watchdogTimer = setInterval(() => {
+      if (disposed) return;
+      if (Date.now() - lastActivityAt > 25000) {
+        console.warn('[SSE] 全局事件流心跳超时，自动重连并同步最新状态');
+        needsResyncOnOpen = true;
+        closeCurrent();
+        connect();
+        void refreshCurrentProject(currentProjectId);
       }
     }, 10000);
 
+    window.addEventListener('online', ensureFreshConnection);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     connect();
 
     return () => {
       disposed = true;
+      window.removeEventListener('online', ensureFreshConnection);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(watchdogTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       closeCurrent();

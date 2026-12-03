@@ -8,7 +8,7 @@ import type { GlobalEntities } from '../../../../project-store/contracts/film-pr
 export const SCENE_ATMOSPHERE_SIZE = '1280*720';
 
 export const SCENE_ATMOSPHERE_NEGATIVE =
-  '人物，人像，人脸，人体，手部，背影，人群，剧情动作，文字，水印，标签，边框，拼贴，分格线，低分辨率，低画质，画面过饱和';
+  '前景门框，隔门框窥视，人物，人像，人脸，人体，手部，背影，人群，剧情动作，文字，水印，标签，边框，拼贴，分格线，低分辨率，低画质，画面过饱和';
 
 /**
  * 组装场景空镜渲染提示词（单一事实来源 SSOT）：
@@ -27,15 +27,15 @@ export function buildSceneAtmospherePrompt(
   const cleanArtStyle = artStyle?.trim() ? `画风：${artStyle.trim()}。` : '';
   // 剔除【入场路径】槽位，避免生图模型把门扉/入口画在前景形成“隔门框外窥”构图
   const cleanedLayout = (location.spatialLayout || '')
-    .replace(/【入场路径】：[^【]*/g, '')
+    .replace(/【入场路径】[:：]?[^【]*/g, '')
     .trim();
   const layout = cleanedLayout
     ? `空间布局依据：${cleanedLayout}。按此布局安排地标，不机械照搬参考图中冲突的位置。`
     : '';
 
   if (!hasReferenceImage) {
-    return `${coreContent}。${layout}置身空间内部，前景无门框，纯空间无人物，无文字水印。${cleanArtStyle}`.trim();
+    return `${coreContent}。${layout}置身空间内部广角空镜。${cleanArtStyle}`.trim();
   }
 
-  return `参考 <image1> 的环境外观：${coreContent}。${layout}置身空间内部，前景无门框，纯空间无人物，无文字水印。${cleanArtStyle}`.trim();
+  return `参考 <image1> 的环境外观：${coreContent}。${layout}置身空间内部广角空镜。${cleanArtStyle}`.trim();
 }

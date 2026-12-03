@@ -84,6 +84,7 @@ export class TaskStore extends EventEmitter {
       failureType: task.failureType,
       lastFailure: task.lastFailure,
       retryCount: task.retryCount,
+      ...(task.replacesTaskId ? { replacesTaskId: task.replacesTaskId } : {}),
       createdAt: task.createdAt,
       startedAt: task.startedAt,
       completedAt: task.completedAt,
@@ -251,6 +252,17 @@ export class TaskStore extends EventEmitter {
 
     const filePath = path.join(getProjectDir(projectId), 'tasks.json');
     atomicWriteJsonSync(filePath, list);
+  }
+
+  /** 清空指定项目的内存任务缓存，强制下次读取从磁盘 tasks.json 重新水合（用于快照回退） */
+  public invalidateProjectCache(projectId: string): void {
+    const taskIds = this.projectTasks.get(projectId);
+    if (taskIds) {
+      for (const id of taskIds) {
+        this.tasks.delete(id);
+      }
+      this.projectTasks.delete(projectId);
+    }
   }
 
   /**

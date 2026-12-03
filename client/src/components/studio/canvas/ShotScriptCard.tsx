@@ -13,7 +13,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { CanvasShotNode } from '../../../types/index.js';
 import { updateShootingScript } from '../../../lib/api.js';
-import { EntityMentionText, toMentionText } from './EntityMentionText.js';
+import { EntityMentionText, toMentionText, toStorageText } from './EntityMentionText.js';
 import { TiptapMentionEditor } from './TiptapMentionEditor.js';
 
 const AutoExpandTextarea: React.FC<{
@@ -248,7 +248,8 @@ export const ShotScriptCard: React.FC<ShotScriptCardProps> = ({
           (nodeAny.shotIndex !== undefined && b.shotNumber === nodeAny.shotIndex + 1)
       );
 
-      const storageAction = form.actionDescription.trim();
+      // 编辑态为 @实体名，提交服务端统一规约为 {实体名}
+      const storageAction = toStorageText(form.actionDescription.trim(), lookdevEntities);
       const storageTitle = form.beatTitle.trim();
 
       const updatedBeatData = {

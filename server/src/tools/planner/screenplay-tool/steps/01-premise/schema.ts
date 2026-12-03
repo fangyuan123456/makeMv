@@ -45,7 +45,8 @@ export const PremiseInteractionOutcomeSchema = z.object({
   label: z.string().describe('展示给玩家的选项文案或结果摘要'),
   targetType: z.enum(['CONTINUE_MAINLINE', 'ENDING']).describe('走向类型：CONTINUE_MAINLINE（推进主线）或 ENDING（走向专有终局）'),
   approachAndCost: z.string().describe('该结果采取的物理动作、去向与代价（若为 CONTINUE_MAINLINE，须与下一幕开篇场景一致）'),
-  stateTag: z.string().optional().describe('完成后写入全局状态的标签（如 +ledger），供后续剧情或结局解锁判断'),
+  stateTag: z.string().optional().describe('完成后写入全局状态的标签（如 +ledger / +allyTrust），供后续剧情或终幕延迟结局解锁判断'),
+  requireStateTag: z.string().optional().describe('可选前置状态解锁条件（如 +ledger）：仅当玩家在前序幕拿到该状态/物证时方可解锁此高阶选项或真结局'),
   feedback: z.string().optional().describe('完成后的即时反馈文案'),
   endingTitle: z.string().optional().describe('若走向 ENDING，注明确切的终局标题'),
   endingType: z.enum(['TE', 'HE', 'BE', 'NE', 'SE']).optional().describe('若走向 ENDING，注明确切的终局类型'),
@@ -62,8 +63,9 @@ export const PremiseInteractionSchema = z
     prompt: z.string().describe('呈现给玩家的行动指令或抉择提示'),
     timeoutSec: z.number().int().min(3).max(20).nullable().optional().describe('限时秒数（TIMED_CHOICE / 限时 SEARCH / QTE 等按需填写，普通单线可留空）'),
     sceneContext: z.string().describe('互动触发瞬间的物理站位与当下危机（即本幕正文悬念定格点）'),
+    idleLoopPrompt: z.string().min(6).describe('必填：抉择/互动等待期的 3~5 秒纯视觉待机微循环画面描述（仅写镜头可见的物理循环微动，如火苗摇曳、水滴坠落、指尖轻颤、衣角微摆、NPC 冷眼逼视；严禁出现“声音/响/呼吸声/发烫”等纯听觉或触觉词）'),
     config: InteractionConfigSchema.optional().describe('按玩法类型配置的结构化参数（如 SEARCH 的 targets/decoys、HOLD 的 holdDurationMs 等）'),
-    outcomes: z.array(PremiseInteractionOutcomeSchema).min(1).describe('结果列表：单线互动至少 1 个 CONTINUE_MAINLINE 结果（可附带 TIMEOUT 状态分支同归下一幕）；命运分支至少 2 个不同走向结果，且至多 1 个 CONTINUE_MAINLINE'),
+    outcomes: z.array(PremiseInteractionOutcomeSchema).min(1).describe('结果列表：非末幕单线互动（isBranching=false）写 1~2 个 CONTINUE_MAINLINE 结果（如 SUCCESS/FOUND 写入 +flag，TIMEOUT 错失标签但同样推进下一幕，严禁含 ENDING）；非末幕命运分支（isBranching=true）恰好 1 个 CONTINUE_MAINLINE、其余全部 ENDING；最后一幕（actNumber 等于总幕数）必须设为 isBranching=true 且所有结果（含主选项与 TIMEOUT）100% 走向 ENDING（严禁 CONTINUE_MAINLINE），并填写 endingTitle 与 endingType'),
   })
   .refine(
     (item) =>
@@ -86,16 +88,40 @@ export const ScreenplayActOutlineSchema = z.object({
 
 export type ScreenplayActOutline = z.infer<typeof ScreenplayActOutlineSchema>;
 
+export const StoryFlagDeclarationSchema = z.object({
+  key: z
+    .string()
+    .regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, '状态键必须为字母开头的英文驼峰或下划线标识')
+    .describe('唯一英文状态键（如 riverWeed / allyTrust / hiddenLedger）'),
+  label: z.string().min(1).max(16).describe('玩家 HUD 与锁定提示展示的简短中文名（如 湿水草 / 盟友信任）'),
+  category: z
+    .enum(['bonus_clue', 'ally_trust', 'secret_info'])
+    .describe('暗线类型：bonus_clue(额外隐藏物证) / ally_trust(人物信任筹码) / secret_info(隐藏情报)；严禁把主线必持核心道具当作可错失 Flag'),
+  obtainedInAct: z.number().int().min(1).describe('可错失获取该状态的前序幕次（必须小于 consumedInAct）'),
+  consumedInAct: z.number().int().min(2).describe('通过 requireStateTag 引爆解锁高阶选项或真结局的幕次'),
+  mainlineWithoutFlag: z
+    .string()
+    .min(6)
+    .describe('防穿帮隔离声明：当玩家未拿到此状态进入后续幕时，主线正文与无锁选项如何不依赖该状态依然 100% 逻辑自洽'),
+});
+
+export type StoryFlagDeclaration = z.infer<typeof StoryFlagDeclarationSchema>;
+
 export const PremiseOutputBaseSchema = z.object({
   title: z.string().describe('互动影游中文标题'),
   genre: z.string().describe('题材分类'),
   logline: z.string().describe('一句话核心故事梗概'),
   worldSetting: z.string().describe('世界观背景与既定历史真相（不可改变的客观事实，如灾难发生的原因、空间站物理法则、阵营敌友关系等）'),
   characters: z.array(ScreenplayCharacterSchema).describe('核心角色设定列表'),
+  storyFlags: z
+    .array(StoryFlagDeclarationSchema)
+    .max(3)
+    .default([])
+    .describe('全剧跨幕暗线状态变量全局声明表（先声明后引用，0 废标签、0 假解锁、0 主线穿帮；推荐 3 幕及以上故事声明 1~2 项）'),
   actOutlines: z.array(ScreenplayActOutlineSchema).describe('结构严密、情节详实的分幕大纲清单'),
   interactions: z
     .array(PremiseInteractionSchema)
-    .describe('全剧幕末互动节点清单（统一包含单线沉浸互动与命运分支；其中 isBranching=true 的节点全剧严格不超过 2 个）'),
+    .describe('全剧幕末互动节点清单（每幕最多 1 个节点、actNumber 不可重复；其中 isBranching=true 全剧严格 ≤ 2 个；最后一幕的唯一互动节点必须 isBranching=true 且所有 outcomes 全部为 ENDING，严禁 CONTINUE_MAINLINE）'),
 });
 
 export const PremiseOutputSchema = PremiseOutputBaseSchema.superRefine((data, ctx) => {
@@ -106,6 +132,20 @@ export const PremiseOutputSchema = PremiseOutputBaseSchema.superRefine((data, ct
       path: ['interactions'],
       message: `命运分支节点 (isBranching=true) 全剧最多 2 个，当前为 ${branchingCount} 个`,
     });
+  }
+
+  const seenActs = new Set<number>();
+  for (let i = 0; i < data.interactions.length; i++) {
+    const inter = data.interactions[i];
+    if (seenActs.has(inter.actNumber)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['interactions', i, 'actNumber'],
+        message: `第 ${inter.actNumber} 幕重复挂了多个互动节点（每幕最多 1 个幕末互动节点）；若需在该幕消费多个 storyFlags，请合并到该幕唯一互动节点的多个不同结局/选项中，不要拆成两个节点`,
+      });
+    } else {
+      seenActs.add(inter.actNumber);
+    }
   }
 
   const maxActNumber = data.actOutlines.reduce(
@@ -119,20 +159,152 @@ export const PremiseOutputSchema = PremiseOutputBaseSchema.superRefine((data, ct
         (o) => o.targetType === 'CONTINUE_MAINLINE'
       ).length;
 
-      if (inter.actNumber < maxActNumber && continueCount !== 1) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['interactions', i, 'outcomes'],
-          message: `第 ${inter.actNumber} 幕不是最后一幕，其互动节点必须恰好有 1 个 CONTINUE_MAINLINE 结果推进下一幕（当前为 ${continueCount} 个），严禁全标成 ENDING 导致后续幕成不可达孤岛`,
-        });
+      if (inter.actNumber < maxActNumber) {
+        if (inter.isBranching && continueCount !== 1) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['interactions', i, 'outcomes'],
+            message: `第 ${inter.actNumber} 幕命运分支节点 (isBranching=true) 必须恰好有 1 个 CONTINUE_MAINLINE 结果推进下一幕（当前为 ${continueCount} 个），其余结果必须走向独立 ENDING`,
+          });
+        } else if (!inter.isBranching && (continueCount < 1 || continueCount > 2)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['interactions', i, 'outcomes'],
+            message: `第 ${inter.actNumber} 幕单线沉浸互动 (isBranching=false) 必须包含 1~2 个 CONTINUE_MAINLINE 结果推进下一幕（如成功获标签 / 失手错失标签，当前为 ${continueCount} 个）`,
+          });
+        } else if (!inter.isBranching && inter.outcomes.some((o) => o.targetType === 'ENDING')) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['interactions', i, 'outcomes'],
+            message: `第 ${inter.actNumber} 幕单线沉浸互动 (isBranching=false) 不允许包含 ENDING 结果；如需触发独立终局请设为 isBranching=true`,
+          });
+        }
       }
 
-      if (inter.actNumber >= maxActNumber && continueCount > 0) {
+      if (inter.actNumber >= maxActNumber) {
+        if (!inter.isBranching) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['interactions', i, 'isBranching'],
+            message: `第 ${inter.actNumber} 幕已是最后一幕，后面没有下一幕，其互动节点必须设为 isBranching=true 且全部结果走向 ENDING`,
+          });
+        }
+        if (continueCount > 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['interactions', i, 'outcomes'],
+            message: `第 ${inter.actNumber} 幕已是最后一幕，其互动节点不允许出现 CONTINUE_MAINLINE（当前为 ${continueCount} 个），所有结果（含主选项与 TIMEOUT）必须全部改为 ENDING 并填写 endingTitle 与 endingType`,
+          });
+        }
+      }
+    }
+  }
+
+  // 校验 storyFlags 全局变量表与各幕写入/消费 1:1 闭环：0 废标签、0 假解锁、0 未声明死锁
+  const extractTagKeys = (expr?: string): string[] => {
+    if (!expr?.trim()) return [];
+    return expr
+      .split(/[+,，&\s]+/)
+      .map((t) => t.trim().replace(/^[+!-]/, ''))
+      .filter(Boolean);
+  };
+
+  const declaredFlags = new Map<string, StoryFlagDeclaration>();
+  for (let fIdx = 0; fIdx < (data.storyFlags || []).length; fIdx++) {
+    const flag = data.storyFlags[fIdx];
+    if (declaredFlags.has(flag.key)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['storyFlags', fIdx, 'key'],
+        message: `storyFlags 中存在重复状态键 "${flag.key}"`,
+      });
+    }
+    if (flag.obtainedInAct >= flag.consumedInAct) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['storyFlags', fIdx, 'consumedInAct'],
+        message: `storyFlags["${flag.key}"] 的获取幕次 (${flag.obtainedInAct}) 必须早于消费幕次 (${flag.consumedInAct})`,
+      });
+    }
+    declaredFlags.set(flag.key, flag);
+  }
+
+  const writtenByAct = new Map<number, Set<string>>();
+  const consumedByAct = new Map<number, Set<string>>();
+  for (let i = 0; i < data.interactions.length; i++) {
+    const inter = data.interactions[i];
+    const wBucket = writtenByAct.get(inter.actNumber) || new Set<string>();
+    const cBucket = consumedByAct.get(inter.actNumber) || new Set<string>();
+    for (const o of inter.outcomes || []) {
+      for (const k of extractTagKeys(o.stateTag)) wBucket.add(k);
+      for (const k of extractTagKeys(o.requireStateTag)) cBucket.add(k);
+    }
+    for (const t of inter.config?.targets || []) {
+      for (const k of extractTagKeys(t.stateTag)) wBucket.add(k);
+    }
+    writtenByAct.set(inter.actNumber, wBucket);
+    consumedByAct.set(inter.actNumber, cBucket);
+  }
+
+  // 1) 每个声明的 storyFlag 必须真实写入、可错失、且在目标幕被 requireStateTag 消费
+  for (let fIdx = 0; fIdx < (data.storyFlags || []).length; fIdx++) {
+    const flag = data.storyFlags[fIdx];
+    const obtainInter = data.interactions.find((it) => it.actNumber === flag.obtainedInAct);
+    const writtenInObtain = writtenByAct.get(flag.obtainedInAct)?.has(flag.key) ?? false;
+    if (!obtainInter || !writtenInObtain) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['storyFlags', fIdx, 'obtainedInAct'],
+        message: `storyFlags["${flag.key}"] 声明在第 ${flag.obtainedInAct} 幕获取，但该幕互动未写入 +${flag.key}`,
+      });
+    } else {
+      const mainlineOutcomes = obtainInter.outcomes.filter((o) => o.targetType === 'CONTINUE_MAINLINE');
+      const hasPathWithoutFlag = mainlineOutcomes.some((o) => !extractTagKeys(o.stateTag).includes(flag.key));
+      if (!hasPathWithoutFlag) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['interactions', i, 'outcomes'],
-          message: `第 ${inter.actNumber} 幕已是最后一幕，其互动节点不允许出现 CONTINUE_MAINLINE（当前为 ${continueCount} 个），所有结果必须走向 ENDING`,
+          path: ['storyFlags', fIdx, 'obtainedInAct'],
+          message: `storyFlags["${flag.key}"] 在第 ${flag.obtainedInAct} 幕的所有主线出口都会写入该标签（100% 必拿假锁），必须提供一条不写入该标签也能推进主线的出口（如 TIMEOUT）`,
         });
+      }
+    }
+
+    const consumedInTarget = consumedByAct.get(flag.consumedInAct)?.has(flag.key) ?? false;
+    if (!consumedInTarget) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['storyFlags', fIdx, 'consumedInAct'],
+        message: `storyFlags["${flag.key}"] 声明在第 ${flag.consumedInAct} 幕引爆，但该幕互动没有任何选项通过 requireStateTag 引用它（禁止废标签）`,
+      });
+    }
+  }
+
+  // 2) 所有 requireStateTag 必须已在 storyFlags 声明，且在前序幕真实写入
+  for (let i = 0; i < data.interactions.length; i++) {
+    const inter = data.interactions[i];
+    const earlierTags = new Set<string>();
+    for (const [actNum, tags] of writtenByAct.entries()) {
+      if (actNum < inter.actNumber) {
+        for (const k of tags) earlierTags.add(k);
+      }
+    }
+    for (let j = 0; j < inter.outcomes.length; j++) {
+      const reqExpr = inter.outcomes[j].requireStateTag;
+      if (!reqExpr?.trim()) continue;
+      for (const key of extractTagKeys(reqExpr)) {
+        if (!declaredFlags.has(key)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['interactions', i, 'outcomes', j, 'requireStateTag'],
+            message: `第 ${inter.actNumber} 幕选项 [${inter.outcomes[j].key}] 引用的 requireStateTag="${reqExpr}" 未在顶层 storyFlags 中声明，请先在 storyFlags 中声明其中文名与防穿帮隔离方案`,
+          });
+        } else if (!earlierTags.has(key)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['interactions', i, 'outcomes', j, 'requireStateTag'],
+            message: `第 ${inter.actNumber} 幕选项 [${inter.outcomes[j].key}] 声明的前置状态 requireStateTag="${reqExpr}" 在前序幕从未写入，请先在前序幕写入 +${key}`,
+          });
+        }
       }
     }
   }

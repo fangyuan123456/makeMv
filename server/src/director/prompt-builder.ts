@@ -16,7 +16,7 @@ import { IntentPolicy } from './intent/intent.js';
 import { formatPipelineEntityLabel } from './plan/plan-steps.js';
 import type { SubmittableToolSpec } from './types.js';
 
-export interface PipelineStageSpec {
+interface PromptStageSpec {
   /** 工序工具唯一标识 (如 film.shot_video, game.prd) */
   tool: string;
   /** 工序规范中文名称 (如 "段落视频直出", "SeedVR2 高清超分") */
@@ -28,7 +28,7 @@ export interface PipelineStageSpec {
 }
 
 function renderPipelineSopGuidance(
-  stages: PipelineStageSpec[],
+  stages: PromptStageSpec[],
   task: TaskRecord,
   title: string
 ): string {
@@ -50,7 +50,7 @@ ${stageLines.join('\n')}
 
 【工序接力与推演要求】：
 1. **[成果复盘]**：依据任务完成事件和当前资产记录汇报产物与状态。本轮未提供生成图片或视频，不得声称看过成片或评价实际画面质感、构图、光影、动作质量；提示词中的预期效果只能表述为设计目标，不能当作实际验收结果；
-2. **[接力推演]**：对照上述 SOP 顺位，严格遵循置底【意图决策漏斗与状态机】自主推演下一步（自发仅推进紧邻单阶段；若全流程已收敛完工则终态自知，以 chat_only 自然收官）。若调用 propose 提出下一步方案，发言（reply）中必须明确声明“方案卡片已生成，请审阅授权”，严禁用“我建议/是否需要”等商量式反问句推卸卡片事实。`;
+2. **[接力推演]**：对照上述 SOP 顺位，严格遵循置底【导演意图决策漏斗】自主推演下一步（除非创作者明确限定只做某阶段，否则默认调用 \`plan_pipeline(mode: "propose", endNode: "game.assembly", ...)\` 直接规划剩余全流程；若全流程已收敛完工则终态自知，调用 \`reply_only\` 自然收官）。严格遵守阶段顺序依赖，不得建议跳过未完成的前置阶段。若调用 \`plan_pipeline\` 提出下一步方案，发言（reply）中必须明确声明“方案卡片已生成，请审阅授权”，严禁用“我建议/是否需要”等商量式反问句推卸卡片事实。`;
 }
 
 function renderDynamicToolsCatalog(specs: SubmittableToolSpec[]): string {
@@ -95,7 +95,7 @@ ${getAgentSkillsOverview('lookdev')}
 ${getAgentSkillsOverview('storyboard')}
 
 ### 【当前项目实时态势】
-- 项目：《${meta.title || projectId}》 (${meta.genre || '互动影游'})
+- 项目：《${meta.title || projectId}》 (${meta.genre || '互动影游'})${meta.storyBrief ? `\n- 已锁定故事简报：${meta.storyBrief}` : ''}
 ${renderPlannerStatusLine(projectId)}
 ${renderLookdevStatusLine(projectId)}
 ${renderStoryboardStatusLine(projectId, effectiveClipId)}
@@ -127,7 +127,7 @@ export function buildDirectorPostTaskPrompt(
   const customPrompt = getGameAssemblyPostTaskPrompt(task, taskTitle);
   if (customPrompt) return customPrompt;
 
-  const stages: PipelineStageSpec[] = specs.map((s) => ({
+  const stages: PromptStageSpec[] = specs.map((s) => ({
     tool: s.toolName,
     stageName: s.stageName || s.title,
     description: s.description,
@@ -137,5 +137,5 @@ export function buildDirectorPostTaskPrompt(
     return renderPipelineSopGuidance(stages, task, taskTitle);
   }
 
-  return `【制片工序事件】工序【${taskTitle || task.toolName}】已完成并物理落盘。\n【复盘职责】：请核对当前项目资产黑板，向创作者简要复盘实际成果与细节（以自然语言总结，若无明确物理工序推进则以 chat_only 收官，严禁发起阶段之外的提议）。`;
+  return `【制片工序事件】工序【${taskTitle || task.toolName}】已完成并物理落盘。\n【复盘职责】：请核对当前项目资产黑板，向创作者简要复盘实际成果与细节（以自然语言总结，若无明确物理工序推进则调用 reply_only 收官，严禁发起阶段之外的提议）。`;
 }

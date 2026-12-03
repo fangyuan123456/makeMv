@@ -74,5 +74,17 @@ export function getProjectStorySections(
       };
     }
   }
+  // 将专有终局演出节点同步注册为可拍切片，支持对任意终局直接切镜与渲染独立结局视频
+  if (Array.isArray(storySource.endings)) {
+    for (const e of storySource.endings) {
+      const text = e?.narrativeText || e?.summary;
+      if (e?.id && text) {
+        sections[e.id] = {
+          title: `【终局】${e.title || e.id}`,
+          narrativeText: String(text).trim(),
+        };
+      }
+    }
+  }
   return sections;
 }

@@ -5,7 +5,6 @@ import { computePlanAggregate, hydratePlanSteps, isPlanStepTerminal, resolvePlan
 import type {
   AgentFocusContext,
   ConversationMessage,
-  PlanStepRecord,
 } from '../types.js';
 
 export interface SummaryStreamEvent {
@@ -153,7 +152,7 @@ function buildPostPlanPrompt(
     return `【制片计划已手动停止】多步计划【${planTitle}】已被创作者手动停止（已完成 ${succeeded.length}/${steps.length}，已取消 ${cancelled.length}，失败 ${failed.length}）：
 ${lines.join('\n')}
 请核对当前最新项目资产，用简练清晰的中文向创作者做停机复盘：明确说明已完成什么、停在哪个阶段、有哪些问题或未完成项。
-【行动约束】：本次为创作者主动停止，必须调用 emit_director_intent(action: "chat_only", ...) 仅做现状汇报，严禁擅自抛出新的待审计划卡，等待创作者下一步指令。`;
+【行动约束】：本次为创作者主动停止，必须调用 reply_only(reply: "...") 仅做现状汇报，严禁擅自抛出新的待审计划卡，等待创作者下一步指令。`;
   }
 
   const continuationHint =
@@ -163,8 +162,8 @@ ${lines.join('\n')}
 
   const actionRule =
     failed.length > 0
-      ? `【失败修复提案要求】：存在失败步骤，必须明确指出失败原因，并直接调用 emit_director_intent(action: "propose", ...) 抛出「报错修复 + 原计划后续所有阶段」的新待审计划卡供创作者一键批准（reply 中说明“方案卡片已生成，请审阅授权”）。${continuationHint}`
-      : `【通用行动提案（提议即卡片）】：若计划执行后产生了新的下游待处理工序或遗留脏数据，必须直接调用 emit_director_intent(action: "propose", ...) 抛出下一步待审方案卡片供一键批准。面向创作者的发言（reply）必须明确说明“方案卡片已生成，请审阅授权”，严禁用“我建议/是否需要”等商量式反问句推卸卡片事实；若全链路已收敛则出具 chat_only。`;
+      ? `【失败修复提案要求】：存在失败步骤，必须明确指出失败原因，并直接调用 plan_pipeline(mode: "propose", ...) 抛出「报错修复 + 原计划后续所有阶段」的新待审计划卡供创作者一键批准（reply 中说明“方案卡片已生成，请审阅授权”）。若需重推剧本，保持原故事设定（\`userPrompt\` 留空由系统自动沿用已锁定故事简报，严禁写成泛化占位词）。${continuationHint}`
+      : `【通用行动提案（提议即卡片）】：只要项目当前仍有待办资产（如未提词/未定妆的实体）或未完成的下游工序，必须直接调用 plan_pipeline(mode: "propose", endNode: "game.assembly", ...) 抛出覆盖剩余全流程的待审方案卡片供一键批准（除非创作者此前明确要求只做到某中间阶段）——严禁只在 reply_only 里口头说“下一步可以做 X”却不出卡片！面向创作者的发言（reply）必须明确说明“方案卡片已生成，请审阅授权”；仅当全流程最终成品已全部完工时才用 reply_only 收官。`;
 
   return `【制片计划执行完毕】多步计划【${planTitle}】已全部结束（成功 ${succeeded.length}/${steps.length}，失败 ${failed.length}，取消 ${cancelled.length}）：
 ${lines.join('\n')}
@@ -407,9 +406,16 @@ export async function ensurePlanSummary(
     }
   } catch (err: any) {
     const current = store.getMessages().find((item) => item.id === message.id);
+    const fallbackSummary =
+      current?.postSummarySpeech ||
+      buildPlanSummaryFallback(message.taskTitle || '制片执行计划', hydratedSteps);
     store.updateMessage(message.id, {
+      ...(!current?.postSummarySpeech ? { postSummarySpeech: fallbackSummary } : {}),
       metadata: { ...current?.metadata, summaryStatus: 'failed', summaryError: err?.message || String(err) },
     });
+    if (!current?.postSummarySpeech) {
+      summaryEvents.append(projectId, sessionId, message.id, fallbackSummary);
+    }
     summaryEvents.fail(projectId, sessionId, message.id, err?.message || String(err));
     console.error(`[ChatWorkflow] Plan 消息 ${messageId} 汇总复盘失败:`, err);
   } finally {
@@ -419,9 +425,19 @@ export async function ensurePlanSummary(
 
 export function recoverPendingSummaries(projectId: string, sessionId: string): void {
   const store = new AgentSessionStore(projectId, sessionId);
-  for (const message of store.getMessages()) {
+  const messages = store.getMessages();
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
     const status = message.metadata?.summaryStatus;
     if (status !== 'pending' && status !== 'running') continue;
+    // 已有复盘正文，或后面已有新用户消息继续对话时，不再回头给历史旧气泡补跑复盘打字
+    const hasNewerUserMsg = messages.slice(i + 1).some((m) => m.role === 'user');
+    if (message.postSummarySpeech?.trim() || hasNewerUserMsg) {
+      store.updateMessage(message.id, {
+        metadata: { ...message.metadata, summaryStatus: 'completed' },
+      });
+      continue;
+    }
     if (Array.isArray(message.planSteps) && message.planSteps.length > 0) {
       const hydrated = hydratePlanSteps(message.planSteps, Boolean(message.metadata?.masterPlanStopped));
       if (hydrated.every((step) => isPlanStepTerminal(step.status, step.taskId))) {

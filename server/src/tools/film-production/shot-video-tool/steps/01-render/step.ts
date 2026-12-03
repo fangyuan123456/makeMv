@@ -20,8 +20,15 @@ import {
   ShotVideoStepOutputSchema,
   type ShotVideoStepInput,
 } from './schema.js';
-import { formatVideoMotionPrompt } from './prompt.js';
-import { extractVideoLastFrame } from '../../../../../media/video-frame-extractor.js';
+import {
+  compileRef2VVideoPrompt,
+  findLastWideCameraMidpointSec,
+  normalizeAtMentionsToBraces,
+} from './prompt.js';
+import {
+  extractVideoFrameAtTime,
+  extractVideoLastFrame,
+} from '../../../../../media/video-frame-extractor.js';
 
 export const shotVideoStep = createStep({
   id: 'render-shot-video',
@@ -61,131 +68,33 @@ export const shotVideoStep = createStep({
         return true;
       }
 
-      // 业务层纯提示词：自定义优先，否则沿用镜头台本（保持纯戏剧台本，绝不存硬件外壳）
+      const entities = store.getArtifact<any>(projectId, 'lookdev_entities');
+
+      // 业务层规范提示词：统一保留 {实体名} 语义标记；若收到外部 @实体名 输入，自动规约为 {实体名} 落盘
       if (customPrompt && customPrompt.trim()) {
-        targetShot.videoPrompt = customPrompt.trim();
+        targetShot.videoPrompt = normalizeAtMentionsToBraces(customPrompt.trim(), entities);
       }
       const rawMotion =
         targetShot.videoPrompt ||
         `${targetShot.cameraMovement || '中速稳健运镜'}, 电影级平滑物理运镜，人物动作流畅写实，自然物理速率`;
 
-      // 收集 Ref2V 多图参考资产（全线走 H3 全能参考直出：角色/场景/道具定妆图 + 可选构图参考图 + 同场景上一段末帧）
-      const ref2vUrls: string[] = [];
-      const ref2vLegend: string[] = [];
-      let matchedLocName = '';
-      let matchedLocPicIndex = 0;
-      {
-        const entities = store.getArtifact<any>(projectId, 'lookdev_entities');
-        const seenRef = new Set<string>();
-        const pushRef = (url: string | undefined, label: string): number => {
-          const clean = url?.split('?')[0].trim();
-          if (!clean) return 0;
-          const existingIdx = ref2vUrls.indexOf(clean);
-          if (existingIdx >= 0) return existingIdx + 1;
-          if (seenRef.has(clean) || ref2vUrls.length >= 9) return 0;
-          seenRef.add(clean);
-          ref2vUrls.push(clean);
-          ref2vLegend.push(`<Picture ${ref2vUrls.length}> ${label}`);
-          return ref2vUrls.length;
-        };
+      const shotList = Array.isArray(targetClip.shots) ? targetClip.shots : [];
+      const currIdx = shotList.findIndex((s: any) => (s.shotId || s.id) === (targetShot.shotId || targetShot.id));
+      const prevShots = currIdx > 0 ? shotList.slice(0, currIdx) : [];
 
-        if (referenceImageUrl) {
-          pushRef(referenceImageUrl, '为起始构图与站位参考');
-        }
-
-        const charList = Array.isArray(entities?.characters) ? entities.characters : [];
-        const targetCharIds = Array.isArray(targetShot.characters) ? targetShot.characters : [];
-        for (const cid of targetCharIds) {
-          const ch = charList.find((c: any) => c.characterId === cid || c.name === cid);
-          if (ch) pushRef(ch.imageUrl || ch.referenceImageUrl, `为角色[${ch.name}]外观与服装基准`);
-        }
-
-        const locList = Array.isArray(entities?.locations) ? entities.locations : [];
-        const matchedLoc = locList.find(
-          (l: any) =>
-            (targetShot.locationId && l.locationId === targetShot.locationId) ||
-            (targetShot.location && l.name === targetShot.location)
-        );
-        if (matchedLoc) {
-          const picIdx = pushRef(
-            matchedLoc.imageUrl || matchedLoc.referenceImageUrl,
-            `为场景[${matchedLoc.name}]空间美术参考（参考图不是成品构图，需按本镜机位重新构筑视角与比例）`
-          );
-          if (picIdx > 0) {
-            matchedLocName = matchedLoc.name || '';
-            matchedLocPicIndex = picIdx;
-          }
-        }
-
-        const itemList = Array.isArray(entities?.items) ? entities.items : [];
-        const targetItemIds = Array.isArray(targetShot.items) ? targetShot.items : [];
-        for (const iid of targetItemIds) {
-          const it = itemList.find((i: any) => i.itemId === iid || i.name === iid);
-          if (it) pushRef(it.imageUrl || it.referenceImageUrl, `为道具[${it.name}]实物外观基准`);
-        }
-
-        // 兜底从视频提示词正文中解析被 @ 或直呼全名的实体，自动补充对应定妆/场景/道具参考图
-        const cleanTextForScan = rawMotion.replace(/[@＠]/g, '');
-        for (const ch of charList) {
-          if (ch.name && cleanTextForScan.includes(ch.name)) {
-            pushRef(ch.imageUrl || ch.referenceImageUrl, `为角色[${ch.name}]外观与服装基准`);
-          }
-        }
-        for (const loc of locList) {
-          if (loc.name && cleanTextForScan.includes(loc.name)) {
-            pushRef(
-              loc.imageUrl || loc.referenceImageUrl,
-              `为场景[${loc.name}]空间美术参考（参考图不是成品构图，需按本镜机位重新构筑视角与比例）`
-            );
-          }
-        }
-        for (const it of itemList) {
-          if (it.name && cleanTextForScan.includes(it.name)) {
-            pushRef(it.imageUrl || it.referenceImageUrl, `为道具[${it.name}]实物外观基准`);
-          }
-        }
-
-        // 若同场景前一段已生成末帧，结合连续性模式与末机位景别决定是否带入
-        const shotList = Array.isArray(targetClip.shots) ? targetClip.shots : [];
-        const currIdx = shotList.findIndex((s: any) => (s.shotId || s.id) === (targetShot.shotId || targetShot.id));
-        const prevShot = currIdx > 0 ? shotList[currIdx - 1] : undefined;
-        const isSameScene = !targetShot.locationId || !prevShot?.locationId || targetShot.locationId === prevShot.locationId;
-        const continuityMode = targetShot.continuityMode || 'auto';
-
-        if (prevShot?.videoLastFrameUrl && isSameScene && continuityMode !== 'detached') {
-          const prevPrompt = String(prevShot.videoPrompt || '');
-          const lastCamSegment = prevPrompt.split(/\[机位[^\]]*\]/).pop() || '';
-          const lastCamHeader = (prevPrompt.match(/\[机位[^\]]*\]/g) || []).pop() || '';
-          const endsWithCloseUp = /(?:大特写|微距|特写|\bCU\b|\bECU\b)/i.test(`${lastCamHeader} ${lastCamSegment.slice(0, 40)}`);
-
-          if (continuityMode === 'auto' && endsWithCloseUp) {
-            console.log(`[ShotVideoTool] 片段 [${targetShot.shotId}] 处于智能连续模式且前序末机位为特写，跳过特写尾帧以避免干扰新构图`);
-          } else if (continuityMode === 'linked') {
-            pushRef(
-              prevShot.videoLastFrameUrl,
-              '为紧接前序的连续起幅参考（严格延续最后一帧的机位、构图与人物姿态）'
-            );
-          } else {
-            pushRef(
-              prevShot.videoLastFrameUrl,
-              '为前序片段氛围与光影参考（具体景别与机位严格按本段正文重新构图）'
-            );
-          }
-        }
-
-        if (ref2vUrls.length === 0) {
-          console.warn(`[ShotVideoTool] 镜头 [${targetShot.shotId}] 未匹配到任何定妆或构图参考图，跳过视频渲染`);
-          return false;
-        }
+      // 收集 Ref2V 多图参考资产并编译底层硬件提示词（仅内存态传给视频模型，绝不污染 targetShot.videoPrompt）
+      const compiledRef2V = compileRef2VVideoPrompt({
+        rawMotion,
+        entities,
+        targetShot,
+        referenceImageUrl,
+        prevShots,
+      });
+      const { ref2vUrls, hardwarePrompt } = compiledRef2V;
+      if (ref2vUrls.length === 0) {
+        console.warn(`[ShotVideoTool] 镜头 [${targetShot.shotId}] 未匹配到任何定妆或构图参考图，跳过视频渲染`);
+        return false;
       }
-
-      // 底层算力硬件提示词（动态装配，仅内存态传给视频生成工具，绝不写回 targetShot 业务实体）
-      const baseHardwarePrompt = formatVideoMotionPrompt(rawMotion, false, undefined, true);
-      const sceneAnchor =
-        matchedLocName && matchedLocPicIndex > 0
-          ? `场景空间：画面发生于${matchedLocName}（空间美术参考 <Picture ${matchedLocPicIndex}>）。\n`
-          : '';
-      const hardwarePrompt = `${ref2vLegend.join('；')}。\n${sceneAnchor}${baseHardwarePrompt}`;
       const audioPrompt = targetShot.audioPrompt?.trim() || undefined;
 
       const targetDuration = Math.min(15, Math.max(2, Math.round(durationSec ?? targetShot.durationSec ?? targetShot.estimatedSeconds ?? 5)));
@@ -230,6 +139,24 @@ export const shotVideoStep = createStep({
           const localLastFramePath = path.join(projectDir, 'keyframes', lastFrameFileName);
           if (extractVideoLastFrame({ videoPath: localVideoPath, outputImagePath: localLastFramePath })) {
             targetShot.videoLastFrameUrl = `/media/${projectId}/keyframes/${lastFrameFileName}`;
+          }
+
+          // 若末尾机位为特写/近景/过肩，自动截取本镜最后一个非紧景别（全景/中景）中点帧作为下游空间接戏帧
+          const wideMidpointSec = findLastWideCameraMidpointSec(targetShot.videoPrompt);
+          if (wideMidpointSec !== null) {
+            const wideFrameFileName = `${targetShot.shotId}_video_wide_frame.png`;
+            const localWideFramePath = path.join(projectDir, 'keyframes', wideFrameFileName);
+            if (
+              extractVideoFrameAtTime({
+                videoPath: localVideoPath,
+                outputImagePath: localWideFramePath,
+                timeSec: wideMidpointSec,
+              })
+            ) {
+              targetShot.videoWideFrameUrl = `/media/${projectId}/keyframes/${wideFrameFileName}?v=${Date.now()}`;
+            }
+          } else {
+            delete targetShot.videoWideFrameUrl;
           }
         } catch (frameErr) {
           console.warn('[ShotVideoTool] 视频末帧抽取非阻塞警告:', frameErr);

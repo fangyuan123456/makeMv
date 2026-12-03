@@ -78,6 +78,10 @@ export const synthesizePrdStep = createStep({
             isVictory: e.endingType === 'HE' || e.endingType === 'TE',
             summary: e.summary,
             rewindTargetClipId: startNodeId,
+            ...(e.narrativeText ? { narrativeText: e.narrativeText } : {}),
+            ...(e.location ? { location: e.location } : {}),
+            ...(Array.isArray(e.characters) ? { characters: e.characters } : {}),
+            ...(typeof e.targetDurationSec === 'number' ? { targetDurationSec: e.targetDurationSec } : {}),
           }))
         : [
             {
@@ -135,7 +139,7 @@ export const synthesizePrdStep = createStep({
           wiring.push({
             from: interactionId,
             onOutcome: outcomeKey,
-            condition: null,
+            condition: o.requireStateTag?.trim() || null,
             transition: null,
             to: targetNode,
           });
@@ -152,6 +156,7 @@ export const synthesizePrdStep = createStep({
             key: outcomeKey,
             label: o.label,
             ...(tagKeys.length > 0 ? { stateChange: { add: addRecord } } : {}),
+            ...(o.requireStateTag?.trim() ? { requireStateTag: o.requireStateTag.trim() } : {}),
             ...(o.feedback ? { feedback: o.feedback } : {}),
           };
         });
@@ -162,6 +167,7 @@ export const synthesizePrdStep = createStep({
           isBranching: inter.isBranching,
           prompt: inter.prompt || '请做出你的选择',
           timeoutSec: inter.timeoutSec ?? null,
+          ...(inter.idleLoopPrompt?.trim() ? { idleLoopPrompt: inter.idleLoopPrompt.trim() } : {}),
           ...(inter.config ? { config: inter.config } : {}),
           outcomes,
         });
@@ -201,6 +207,23 @@ export const synthesizePrdStep = createStep({
               showInHud: true,
               description: `${inter.id} (${o.label}) 触发写入`,
             });
+          }
+        }
+        if (o.requireStateTag) {
+          const reqKeys = o.requireStateTag
+            .split(/[,，&\s]+/)
+            .map((t) => t.trim().replace(/^[+!-]/, ''))
+            .filter(Boolean);
+          for (const k of reqKeys) {
+            if (!stateMap.has(k)) {
+              stateMap.set(k, {
+                key: k,
+                label: k,
+                initialValue: 0,
+                showInHud: true,
+                description: `${inter.id} (${o.label}) 前置解锁状态`,
+              });
+            }
           }
         }
       }

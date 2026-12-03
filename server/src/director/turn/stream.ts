@@ -5,11 +5,12 @@
  */
 
 import type { Agent } from '@mastra/core/agent';
-import type { CoreMessage } from 'ai';
-import { streamAgentWithCompat } from '../../llm/compat/streamAgent.js';
+import { hasToolCall, stepCountIs, type CoreMessage } from 'ai';
 import { JsonStreamStringExtractor } from '../../utils/JsonStreamStringExtractor.js';
 import {
-  EMIT_DIRECTOR_INTENT_TOOL_NAME,
+  DIRECTOR_INTENT_TOOL_NAMES,
+  isDirectorIntentToolName,
+  normalizeIntentToolCallArgs,
 } from '../intent/intent.js';
 import type { SessionActionIntent } from '../types.js';
 
@@ -49,6 +50,7 @@ export interface ConsumeStreamParams<TIntent = any> {
 
 export async function consumeStreamAndResolveIntent<TIntent>(
   params: ConsumeStreamParams<TIntent> & {
+    projectId: string;
     sessionId: string;
     repairInvalidIntentCall: (ctx: StreamRepairContext) => Promise<{ intent: TIntent; reply?: string } | null>;
   }
@@ -66,60 +68,93 @@ export async function consumeStreamAndResolveIntent<TIntent>(
     pendingNote,
   } = params;
   let hasEmittedIntent = false;
-  const result = await streamAgentWithCompat(
-    agent,
-    workingMessages,
+  const maxSteps = isSystemTrigger ? 1 : 4;
+  const activeIntentTools = tools ? Object.keys(tools).filter(isDirectorIntentToolName) : [];
+  const result = await agent.stream(
+    workingMessages as any,
     isSystemTrigger
-      ? {
+      ? ({
           maxSteps: 1,
-          ...(tools ? { toolChoice: 'required' as const } : {}),
-          experimentalToolCallStreaming: true,
+          ...(tools
+            ? {
+                ...(activeIntentTools.length > 0 ? { activeTools: activeIntentTools } : {}),
+                toolChoice: 'required' as const,
+              }
+            : {}),
           abortSignal,
-        }
-      : {
-          maxSteps: 4,
-          prepareStep: ({ stepNumber, maxSteps }) => {
+        } as any)
+      : ({
+          maxSteps,
+          stopWhen: [
+            ...DIRECTOR_INTENT_TOOL_NAMES.map((name) => hasToolCall(name)),
+            stepCountIs(maxSteps),
+          ],
+          prepareStep: ({ stepNumber }: { stepNumber: number }) => {
             if (hasEmittedIntent) return { toolChoice: 'none' };
             if (stepNumber >= maxSteps - 1) {
-              return { toolChoice: { type: 'tool', toolName: EMIT_DIRECTOR_INTENT_TOOL_NAME } };
+              return {
+                ...(activeIntentTools.length > 0 ? { activeTools: activeIntentTools } : {}),
+                toolChoice: 'required',
+              };
             }
             if (stepNumber === 0 && tools) return { toolChoice: 'required' };
             return { toolChoice: 'auto' };
           },
-          experimentalToolCallStreaming: true,
           abortSignal,
-        }
+        } as any)
   );
 
   let fullRawText = '';
   let streamedReplyText = '';
-  const streamedOutputSource: { current: 'text' | 'tool' | null } = { current: null };
+  let streamedIntentCall: { toolName: string; args: any } | null = null;
+  const allowRawTextStream = !tools;
 
   const extractor = new JsonStreamStringExtractor({
     targetKeys: ['reply'],
     onChunk: (chunk) => {
       streamedReplyText += chunk;
-      if (streamedOutputSource.current === null) streamedOutputSource.current = 'tool';
-      if (streamedOutputSource.current === 'tool') onTextChunk?.(chunk);
+      onTextChunk?.(chunk);
     },
   });
 
-  for await (const part of result.fullStream) {
-    if (part.type === 'text-delta') {
-      fullRawText += part.textDelta;
-      if (streamedOutputSource.current === null && part.textDelta) streamedOutputSource.current = 'text';
-      if (streamedOutputSource.current === 'text') onTextChunk?.(part.textDelta);
-    } else if (part.type === 'tool-call-delta') {
-      if ((part as any).toolName === EMIT_DIRECTOR_INTENT_TOOL_NAME) hasEmittedIntent = true;
-      if ((part as any).argsTextDelta) extractor.feed((part as any).argsTextDelta);
-    } else if (part.type === 'tool-call' && (part as any).toolName === EMIT_DIRECTOR_INTENT_TOOL_NAME) {
+  for await (const rawPart of result.fullStream as AsyncIterable<any>) {
+    const partType = rawPart?.type;
+    const payload = rawPart?.payload ?? rawPart;
+    if (partType === 'text-delta') {
+      const textDelta = String(payload?.text ?? payload?.textDelta ?? '');
+      fullRawText += textDelta;
+      if (allowRawTextStream && textDelta) onTextChunk?.(textDelta);
+    } else if (partType === 'tool-call-delta' || partType === 'tool-input-delta') {
+      const toolName = payload?.toolName;
+      if (isDirectorIntentToolName(toolName)) {
+        hasEmittedIntent = true;
+        const delta = payload?.argsTextDelta ?? payload?.delta;
+        if (delta) extractor.feed(delta);
+      }
+    } else if (partType === 'tool-call' && isDirectorIntentToolName(payload?.toolName)) {
       hasEmittedIntent = true;
-    } else if (part.type === 'error') {
-      const streamErr = (part as any).error;
+      streamedIntentCall = {
+        toolName: payload.toolName,
+        args: payload?.args ?? payload?.input,
+      };
+    } else if (partType === 'abort') {
+      const abortErr = new Error('流式推演已中止');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    } else if (partType === 'error') {
+      const streamErr = payload?.error ?? rawPart?.error;
       throw streamErr instanceof Error
         ? streamErr
         : new Error(String(streamErr?.message || streamErr || '大模型流式调用异常'));
     }
+  }
+
+  // 若本轮流式调用被客户端断开或用户点击「停止」中止，Mastra fullStream 可能静默结束而不抛错；
+  // 此时必须直接抛出 AbortError，严禁继续进入意图校验并落库一条“未收到有效导演意图”的伪造报错气泡。
+  if (abortSignal?.aborted) {
+    const abortErr = new Error('流式推演已中止');
+    abortErr.name = 'AbortError';
+    throw abortErr;
   }
 
   let capturedIntent: TIntent | null = null;
@@ -128,19 +163,33 @@ export async function consumeStreamAndResolveIntent<TIntent>(
   if (tools) {
     let failedArgs: any = undefined;
     try {
-      const toolCalls = await result.toolCalls;
-      if (Array.isArray(toolCalls) && toolCalls.length > 0) {
-        const activeCall =
-          toolCalls.slice().reverse().find((call: any) => call.toolName === EMIT_DIRECTOR_INTENT_TOOL_NAME) ||
-          toolCalls[0];
-        if (activeCall.toolName === EMIT_DIRECTOR_INTENT_TOOL_NAME) {
-          failedArgs = activeCall.args;
-          if (typeof activeCall.args?.reply === 'string') rawToolReply = activeCall.args.reply;
-          capturedIntent = resolveTurnIntent(activeCall.args);
+      let activeCall = streamedIntentCall;
+      if (!activeCall) {
+        const toolCalls = (await result.toolCalls) as any[];
+        if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+          const normalizedCalls = toolCalls.map((call: any) => ({
+            toolName: call?.payload?.toolName ?? call?.toolName,
+            args: call?.payload?.args ?? call?.args ?? call?.input,
+          }));
+          activeCall =
+            normalizedCalls.slice().reverse().find((call) => isDirectorIntentToolName(call.toolName)) ||
+            normalizedCalls[0];
         }
+      }
+      if (activeCall && isDirectorIntentToolName(activeCall.toolName)) {
+        const normalizedArgs = normalizeIntentToolCallArgs(activeCall.toolName, activeCall.args);
+        failedArgs = normalizedArgs;
+        if (typeof normalizedArgs?.reply === 'string') rawToolReply = normalizedArgs.reply;
+        capturedIntent = resolveTurnIntent(normalizedArgs);
       }
       if (!capturedIntent) throw new Error('未收到有效的导演意图，未启动任务');
     } catch (toolCallErr: any) {
+      if (abortSignal?.aborted || toolCallErr?.name === 'AbortError') {
+        const abortErr = toolCallErr instanceof Error && toolCallErr.name === 'AbortError'
+          ? toolCallErr
+          : Object.assign(new Error('流式推演已中止'), { name: 'AbortError' });
+        throw abortErr;
+      }
       const errMsg = toolCallErr?.message || String(toolCallErr);
       console.warn(
         `[DirectorAgent:${sessionId}] 解析 toolCalls 异常: ${errMsg}`,
@@ -209,6 +258,6 @@ export async function consumeStreamAndResolveIntent<TIntent>(
     fullRawText,
     streamedReplyText,
     rawToolReply,
-    streamedOutputSource: streamedOutputSource.current,
+    streamedOutputSource: streamedReplyText ? 'tool' : (allowRawTextStream && fullRawText ? 'text' : null),
   };
 }

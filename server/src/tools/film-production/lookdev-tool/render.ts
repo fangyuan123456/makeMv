@@ -69,6 +69,11 @@ export async function renderLookdevTarget(
   if (entity.imageUrl && !target.force && !isEdit) {
     return { mediaUrl: entity.imageUrl, versionId: entity.selectedVersionId, renderedCount: 0 };
   }
+  if (!entity.promptZh?.trim() && !target.customPrompt?.trim()) {
+    throw new Error(
+      `${target.targetKind}【${entity.name || id}】尚未提炼视觉规格提示词（promptZh），无法直接定妆，请先执行视觉规格提炼。`
+    );
+  }
 
   const defaultReference = profile.reference?.(entity, isEdit);
   const referenceUrls = target.referenceImageUrls?.length ? target.referenceImageUrls

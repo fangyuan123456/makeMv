@@ -72,6 +72,7 @@ export interface TaskEventPayload {
   failureType?: TaskFailureType;
   lastFailure?: TaskFailureRecord;
   retryCount?: number;
+  replacesTaskId?: string;
   createdAt: number;
   startedAt?: number;
   completedAt?: number;

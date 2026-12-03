@@ -9,7 +9,8 @@
  * - summary：无额外效果，任务复盘结果由 stream 内部落库
  */
 
-import type { ParsedIntentResult } from '../types.js';
+import type { MasterPlanLifecycle, ParsedIntentResult, PlanStepRecord } from '../types.js';
+import { isPlanControllable, isPlanPaused } from './plan-state.js';
 import {
   dispatchApprovedIntent,
   pauseMasterPlan,
@@ -26,7 +27,13 @@ export interface ApplyIntentContext {
   /** 用户触发专有：焦点所属幕，本轮回写到意图结果上供前端聚焦 */
   activeClipId?: string;
   /** 用户触发专有：当前执行中的联合计划 */
-  latestMasterPlan?: { id: string; metadata?: Record<string, any> };
+  latestMasterPlan?: {
+    id: string;
+    taskStatus?: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+    planSteps?: PlanStepRecord[];
+    planLifecycle?: MasterPlanLifecycle;
+    metadata?: Record<string, any>;
+  };
   /** 用户触发专有：本轮是否已被中止 */
   aborted?: boolean;
 }
@@ -43,10 +50,10 @@ async function applyUserIntent(
   if (ctx.aborted) return decorated;
 
   const plan = ctx.latestMasterPlan;
-  if (plan && !plan.metadata?.masterPlanStopped) {
+  if (plan && isPlanControllable(plan)) {
     if (result.controlAction === 'pause_plan') {
       pauseMasterPlan(ctx.projectId, ctx.sessionId, plan.id);
-    } else if (result.controlAction === 'resume_plan' && plan.metadata?.masterPlanPaused) {
+    } else if (result.controlAction === 'resume_plan' && isPlanPaused(plan)) {
       await resumeMasterPlan(ctx.projectId, ctx.sessionId, plan.id);
     } else if (
       (result.intent as any)?.action === 'propose' ||

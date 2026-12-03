@@ -4,7 +4,7 @@
  * 单 agent 架构下不再有「转交给某组导演」的领域标签，只解析焦点所属幕。
  */
 
-import { AgentSessionStore } from '../session/session-store.js';
+import { AgentSessionStore, findLatestMasterPlanMessage } from '../session/session-store.js';
 import { applyIntent } from '../plan/apply-intent.js';
 import type { AgentFocusContext, ParsedIntentResult } from '../types.js';
 
@@ -41,9 +41,6 @@ export class DirectorDispatcher {
 
     const sessionId = options.sessionId || AgentSessionStore.UNIFIED_SESSION_ID;
     const store = new AgentSessionStore(options.projectId, sessionId);
-    const latestMasterPlan = [...store.getMessages()]
-      .reverse()
-      .find((m) => m.metadata?.masterPlan && Array.isArray(m.planSteps) && m.planSteps.length > 0);
 
     // 唯一有执行语义的路由信息：焦点所属幕，决定 DirectorAgent 的 clipId 上下文。
     const activeClipId = extractClipIdFromFocus(options.focus);
@@ -60,6 +57,9 @@ export class DirectorDispatcher {
       abortSignal: options.abortSignal,
       onTextChunk: options.onTextChunk,
     });
+
+    // 在流式推演结束后再读取最新计划快照，避免推理期间后台状态变化导致陈旧判断
+    const latestMasterPlan = findLatestMasterPlanMessage(store.getMessages());
 
     return applyIntent(result, 'user', {
       projectId: options.projectId,

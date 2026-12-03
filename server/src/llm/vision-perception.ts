@@ -160,7 +160,7 @@ export function buildMultimodalUserContent(
     parts.push({
       type: 'image',
       image: img.buffer,
-      mimeType: img.mimeType,
+      mediaType: img.mimeType,
     });
   }
 

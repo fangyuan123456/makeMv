@@ -24,6 +24,16 @@ if (fs.existsSync(serverEnv)) {
   dotenv.config({ path: serverEnv, override: true });
 }
 
+function isTestRuntime(): boolean {
+  if ((process.env.NODE_ENV || '').toLowerCase() === 'test') return true;
+  if (process.execArgv.some((arg) => arg === '--test' || arg.startsWith('--test-'))) return true;
+  const entry = (process.argv[1] || '').replace(/\\/g, '/');
+  if (/(^|\/)tests\//.test(entry) || /\.test\.(ts|mts|cts|js|mjs|cjs)$/.test(entry)) {
+    return true;
+  }
+  return false;
+}
+
 export const config = {
   // 服务端口
   port: parseInt(process.env.PORT || '3000', 10),
@@ -114,7 +124,7 @@ export const config = {
     get projects(): string {
       const p =
         process.env.PROJECTS_DIR ||
-        (process.env.NODE_ENV === 'test'
+        (isTestRuntime()
           ? path.join(serverDir, 'data', 'test_projects')
           : path.join(serverDir, 'data', 'projects'));
       if (!fs.existsSync(p)) {

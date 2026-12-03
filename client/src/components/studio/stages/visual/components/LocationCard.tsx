@@ -182,7 +182,7 @@ export const LocationCard: React.FC<LocationCardProps> = ({
           <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center">
             <span className="text-3xl mb-1.5">🏞️</span>
             <span className="text-xs font-semibold">待提炼置景</span>
-            <span className="text-[10px] text-slate-400 mt-1">可直接生成，提炼置景词后更准确</span>
+            <span className="text-[10px] text-slate-400 mt-1">点下方「提取置景」先推演空间与影调</span>
           </div>
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center">
@@ -308,14 +308,6 @@ export const LocationCard: React.FC<LocationCardProps> = ({
                 推演置景中…
               </span>
             )}
-            {!hasSpec && !isSpecExtracting && (
-              <span
-                className="text-[9px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 px-1.5 py-0.2 rounded-md"
-                title="尚未提炼置景提示词，框内是剧本里的氛围摘要"
-              >
-                未提炼 · 剧本摘要
-              </span>
-            )}
           </span>
           <div className="flex items-center space-x-1.5" onClick={(e) => e.stopPropagation()}>
             {isModified ? (
@@ -330,7 +322,7 @@ export const LocationCard: React.FC<LocationCardProps> = ({
               >
                 <span>↺ 还原设定</span>
               </button>
-            ) : (
+            ) : hasSpec ? (
               <button
                 type="button"
                 onClick={(e) => {
@@ -343,7 +335,7 @@ export const LocationCard: React.FC<LocationCardProps> = ({
               >
                 <span>✨ 提炼置景</span>
               </button>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -420,6 +412,7 @@ export const LocationCard: React.FC<LocationCardProps> = ({
 
       {/* 底部按钮 */}
       <div className="flex items-center space-x-2 pt-1 border-t border-slate-100">
+        {(hasSpec || loc.imageUrl) && (
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -431,6 +424,7 @@ export const LocationCard: React.FC<LocationCardProps> = ({
         >
           <span>{uploadingEntityId === locId ? '上传中...' : '📷 换底图'}</span>
         </button>
+        )}
 
         {loc.imageUrl && (
           <>
@@ -477,6 +471,9 @@ export const LocationCard: React.FC<LocationCardProps> = ({
             e.stopPropagation();
             if (locTaskStatus.status === 'failed' && locTaskStatus.task?.taskId && onRetryTask) {
               onRetryTask(locTaskStatus.task.taskId);
+            } else if (!hasSpec) {
+              // 尚未提炼置景词：第一步是「提取置景」
+              onExtractSpec();
             } else {
               onGenerate();
             }
@@ -487,6 +484,8 @@ export const LocationCard: React.FC<LocationCardProps> = ({
               ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
               : locTaskStatus.status === 'failed'
               ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 active:scale-95 shadow-2xs'
+              : !hasSpec
+              ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs active:scale-95'
               : (isModified || isSpatialModified)
               ? 'bg-gradient-to-r from-amber-500 via-indigo-600 to-indigo-700 hover:from-amber-600 hover:to-indigo-800 text-white border border-amber-400 shadow-md active:scale-95'
               : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 active:scale-95'
@@ -497,9 +496,11 @@ export const LocationCard: React.FC<LocationCardProps> = ({
             {isGen
               ? '渲染中...'
               : isSpecExtracting
-              ? '特征推演中...'
+              ? '提取中...'
               : locTaskStatus.status === 'failed'
               ? '重试生成'
+              : !hasSpec
+              ? '提取提示词'
               : (isModified || isSpatialModified)
               ? loc.imageUrl
                 ? '应用修改并重新渲染场景'

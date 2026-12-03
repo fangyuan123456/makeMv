@@ -30,6 +30,7 @@ export function mediaMiddleware(req: Request, res: Response, next: NextFunction)
     headers: {
       'Content-Type': contentType,
       'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-cache',
     },
   }, (err) => {
     if (err && !res.headersSent) {

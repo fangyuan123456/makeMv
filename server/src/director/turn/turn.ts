@@ -14,12 +14,41 @@ import {
   type VisionImageRef,
 } from '../../llm/vision-perception.js';
 import { config } from '../../utils/config.js';
-import { buildWorkingDialogueTurns } from '../../llm/compat/streamAgent.js';
 import { renderViewportContextSection } from './viewport.js';
 import type {
   AgentFocusContext,
   ConversationMessage,
 } from '../types.js';
+
+const MAX_HISTORY_MESSAGES = 12;
+
+/**
+ * 从 AgentSessionStore 持久化聊天记录投影最近 N 条规范化 CoreMessage，
+ * 作为模型上下文记忆的唯一事实源（彻底取代独立的 LibSQL mastra.db 双写记忆）。
+ */
+export function projectConversationHistory<TIntent = any>(
+  messages: ConversationMessage<TIntent>[] | undefined,
+  maxMessages = MAX_HISTORY_MESSAGES
+): CoreMessage[] {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  const projected: CoreMessage[] = [];
+  for (const m of messages) {
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    let text = '';
+    if (m.role === 'user') {
+      text = String(m.content || '').trim();
+    } else {
+      const parts = [m.content, m.postSummarySpeech]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean);
+      const uniqueParts = Array.from(new Set(parts));
+      text = uniqueParts.join('\n\n');
+    }
+    if (!text) continue;
+    projected.push({ role: m.role, content: text });
+  }
+  return projected.slice(-Math.max(1, maxMessages));
+}
 
 export interface TurnPrepHost<TIntent> {
   projectId: string;
@@ -30,7 +59,6 @@ export interface TurnPrepHost<TIntent> {
     ctx?: { hasAttachments?: boolean }
   ): VisionImageRef[] | Promise<VisionImageRef[]>;
   resolveFocusDetails(focus: AgentFocusContext): string[];
-  getWorkingHistory(): ConversationMessage<TIntent>[];
   buildDefaultTools(
     isSystemTrigger: boolean,
     hasPendingProposal: boolean
@@ -44,6 +72,7 @@ export interface PrepareTurnParams<TIntent = any> {
   isSystemTrigger: boolean;
   effectiveClipId?: string;
   pendingAtStart?: ConversationMessage<TIntent>;
+  historyMessages?: ConversationMessage<TIntent>[];
   abortSignal?: AbortSignal;
 }
 
@@ -62,6 +91,7 @@ export async function prepareTurnExecution<TIntent>(
     focus,
     isSystemTrigger,
     pendingAtStart,
+    historyMessages,
     abortSignal,
     host,
   } = params;
@@ -101,32 +131,30 @@ export async function prepareTurnExecution<TIntent>(
         abortSignal,
       });
 
-  const serverMessages = host.getWorkingHistory();
-  const effectiveHistory = serverMessages.map((m) => ({
-    role: m.role,
-    content: m.postSummarySpeech || m.content || '',
-  }));
-  const workingMessages: CoreMessage[] = buildWorkingDialogueTurns(effectiveHistory, message, 12);
+  const cleanCurrent = (message || '').trim() || '请根据当前项目进展继续推进';
+  const currentUserContent =
+    !isSystemTrigger && focusSection
+      ? `<current_viewport_focus>\n${focusSection}\n</current_viewport_focus>\n\n${cleanCurrent}`
+      : cleanCurrent;
 
-  if (!isSystemTrigger && workingMessages.length > 0) {
-    const lastTurn = workingMessages[workingMessages.length - 1];
-    if (lastTurn.role === 'user' && typeof lastTurn.content === 'string') {
-      const nextText = focusSection
-        ? `<current_viewport_focus>\n${focusSection}\n</current_viewport_focus>\n\n${lastTurn.content}`
-        : lastTurn.content;
-      lastTurn.content =
-        config.llm.supportsVision && focusImages.length > 0
-          ? buildMultimodalUserContent(nextText, focusImages)
-          : nextText;
-    }
-  }
+  const historyCoreMessages = projectConversationHistory(historyMessages);
+  const workingMessages: CoreMessage[] = [
+    ...historyCoreMessages,
+    {
+      role: 'user',
+      content:
+        !isSystemTrigger && config.llm.supportsVision && focusImages.length > 0
+          ? buildMultimodalUserContent(currentUserContent, focusImages)
+          : currentUserContent,
+    },
+  ];
 
   const tools = host.buildDefaultTools(isSystemTrigger, Boolean(pendingAtStart));
   const effectiveSystemPrompt =
     isSystemTrigger && !tools
       ? `${systemPrompt}\n\n【当前为纯文本阶段复盘模式】：本次无需调用任何工具，也无需发起新提案，请直接以自然语言完整输出专业复盘正文。`
       : isSystemTrigger && pendingAtStart
-        ? `${systemPrompt}\n\n本轮是自动复盘，已有待审方案。只汇报已记录的任务事实，使用 chat_only；不得替换、修改、批准或作废待审卡片。`
+        ? `${systemPrompt}\n\n本轮是自动复盘，已有待审方案。只汇报已记录的任务事实，使用 reply_only；不得替换、修改、批准或作废待审卡片。`
         : systemPrompt;
 
   const agent = new Agent({

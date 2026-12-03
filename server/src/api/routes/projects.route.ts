@@ -22,6 +22,7 @@ import {
   selectShotVersion,
   updateShotPrompt,
   updateShotContinuity,
+  captureShotContinuityFrame,
   refineShotImage,
   updateShootingScript,
 } from '../services/shot-assets.service.js';
@@ -152,6 +153,7 @@ projectsRouter.post('/:id/entities/image-refine', pausePlanOnMutation, refineEnt
 projectsRouter.post('/:id/shots/select-version', pausePlanOnMutation, selectShotVersion);
 projectsRouter.post('/:id/shots/update-prompt', pausePlanOnMutation, updateShotPrompt);
 projectsRouter.post('/:id/shots/update-continuity', pausePlanOnMutation, updateShotContinuity);
+projectsRouter.post('/:id/shots/capture-continuity-frame', captureShotContinuityFrame);
 projectsRouter.post('/:id/shots/refine', pausePlanOnMutation, refineShotImage);
 projectsRouter.post('/:id/shooting-script/update', pausePlanOnMutation, updateShootingScript);
 

@@ -9,23 +9,22 @@
  */
 
 import type {
-  LanguageModelV1,
-  LanguageModelV1CallOptions,
-  LanguageModelV1StreamPart,
-} from 'ai';
+  LanguageModelV2,
+  LanguageModelV2CallOptions,
+  LanguageModelV2StreamPart,
+} from '@ai-sdk/provider';
 
-export class MockLanguageModel implements LanguageModelV1 {
-  public readonly specificationVersion = 'v1' as const;
+export class MockLanguageModel implements LanguageModelV2 {
+  public readonly specificationVersion = 'v2' as const;
   public readonly provider = 'mock-provider';
   public readonly modelId = 'mock-model';
-  public readonly defaultObjectGenerationMode = 'json' as const;
-  public readonly supportsStructuredOutputs = true;
+  public readonly supportedUrls: Record<string, RegExp[]> = {};
 
-  public async doGenerate(options: LanguageModelV1CallOptions): Promise<{
-    text?: string;
+  public async doGenerate(options: LanguageModelV2CallOptions): Promise<{
+    content: Array<{ type: 'text'; text: string }>;
     finishReason: 'stop';
-    usage: { promptTokens: number; completionTokens: number };
-    rawCall: { rawPrompt: unknown; rawSettings: Record<string, unknown> };
+    usage: { inputTokens: number; outputTokens: number; totalTokens: number };
+    warnings: [];
   }> {
     let promptText = '';
     for (const msg of options.prompt) {
@@ -79,14 +78,17 @@ export class MockLanguageModel implements LanguageModelV1 {
 </body>
 </html>`;
       return {
-        text: mockHtml,
+        content: [{ type: 'text', text: mockHtml }],
         finishReason: 'stop',
-        usage: { promptTokens: 30, completionTokens: 120 },
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
+        usage: { inputTokens: 30, outputTokens: 120, totalTokens: 150 },
+        warnings: [],
       };
     }
 
-    const schemaStr = options.mode && 'schema' in options.mode ? JSON.stringify(options.mode.schema) : '';
+    const schemaStr =
+      options.responseFormat?.type === 'json' && options.responseFormat.schema
+        ? JSON.stringify(options.responseFormat.schema)
+        : '';
 
     // -0.85 优先命中分幕自包含切片打包工序 (ScenePackaging)
     if (
@@ -277,10 +279,10 @@ export class MockLanguageModel implements LanguageModelV1 {
 
     if (mockObject) {
       return {
-        text: JSON.stringify(mockObject),
+        content: [{ type: 'text', text: JSON.stringify(mockObject) }],
         finishReason: 'stop',
-        usage: { promptTokens: 25, completionTokens: 80 },
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
+        usage: { inputTokens: 25, outputTokens: 80, totalTokens: 105 },
+        warnings: [],
       };
     }
 
@@ -356,10 +358,10 @@ export class MockLanguageModel implements LanguageModelV1 {
         ],
       };
       return {
-        text: JSON.stringify(mockObject),
+        content: [{ type: 'text', text: JSON.stringify(mockObject) }],
         finishReason: 'stop',
-        usage: { promptTokens: 40, completionTokens: 200 },
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
+        usage: { inputTokens: 40, outputTokens: 200, totalTokens: 240 },
+        warnings: [],
       };
     }
 
@@ -381,10 +383,10 @@ export class MockLanguageModel implements LanguageModelV1 {
         rewindTargetClipId: 'S2',
       };
       return {
-        text: JSON.stringify(mockObject),
+        content: [{ type: 'text', text: JSON.stringify(mockObject) }],
         finishReason: 'stop',
-        usage: { promptTokens: 30, completionTokens: 120 },
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
+        usage: { inputTokens: 30, outputTokens: 120, totalTokens: 150 },
+        warnings: [],
       };
     }
 
@@ -437,10 +439,10 @@ export class MockLanguageModel implements LanguageModelV1 {
         };
       }
       return {
-        text: JSON.stringify(mockObject),
+        content: [{ type: 'text', text: JSON.stringify(mockObject) }],
         finishReason: 'stop',
-        usage: { promptTokens: 25, completionTokens: 60 },
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
+        usage: { inputTokens: 25, outputTokens: 60, totalTokens: 85 },
+        warnings: [],
       };
     }
 
@@ -459,10 +461,10 @@ export class MockLanguageModel implements LanguageModelV1 {
         feedback: '生物心率逐步回稳，目光恢复镇定',
       };
       return {
-        text: JSON.stringify(mockObject),
+        content: [{ type: 'text', text: JSON.stringify(mockObject) }],
         finishReason: 'stop',
-        usage: { promptTokens: 20, completionTokens: 50 },
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
+        usage: { inputTokens: 20, outputTokens: 50, totalTokens: 70 },
+        warnings: [],
       };
     }
 
@@ -480,10 +482,10 @@ export class MockLanguageModel implements LanguageModelV1 {
         branchChoice: '反手拔出微型消音手枪试图背刺突围',
       };
       return {
-        text: JSON.stringify(mockObject),
+        content: [{ type: 'text', text: JSON.stringify(mockObject) }],
         finishReason: 'stop',
-        usage: { promptTokens: 25, completionTokens: 60 },
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
+        usage: { inputTokens: 25, outputTokens: 60, totalTokens: 85 },
+        warnings: [],
       };
     }
 
@@ -500,10 +502,10 @@ export class MockLanguageModel implements LanguageModelV1 {
           '凌晨三点，旧城基地的合金走廊内暴雨如注，警报红灯在积水的防弹玻璃上映出猩红冷光。\n\n夜雀将装有潜伏者绝密名单的加密公文包贴在身侧，快步穿过排风管道区，却在转角处迎面撞上了带着两名防暴卫兵的肃清主管维克托。\n\n金属靴踩在水坑里的声音戛然而止。维克托那只粗大的机械铁手毫无征兆地按死在公文包的锁扣上，冷光机械眼死死咬住夜雀的瞳孔。\n\n“凌晨三点，在封锁区带这种重加密箱子……夜雀，你是嫌自己义眼太亮，想让我亲手帮你抠出来吗？”\n\n维克托的声音像砂纸划过铁皮。夜雀后背渗出冷汗，但面部肌肉没有丝毫颤抖，反而顺势侧身，主动递出随身钥匙，语气平静而公事公办：“我是按例行规程去巡查阻断剂配额。公文包里全是密封单据，主管请便。”\n\n这番毫不遮掩的从容让维克托眼神闪烁了一下。他粗暴地夺过钥匙，哼了一声，转身走向墙边的排风口掏出雪茄点火。\n\n打火机的脆响掩盖了拉链的轻微滑动声。维克托背对着夜雀吞云吐雾，排风口的狂风在狭窄走廊里吹出刺耳的风哨，给夜雀留出了仅有三秒钟的视野盲区。\n\n夜雀的军用义眼飞速计算着微动作轨迹。趁着维克托吐出第一口浓烈白烟的刹那，夜雀指尖无声微颤，以毫秒级的精密度将怀里早已备好的空白配额单滑入夹层，同时将那张记载着全城地下潜伏者名单的微缩芯片抽回袖口。\n\n整个过程行云流水，快过雪茄火星的一次明灭。\n\n维克托转过身，将空钥匙扔还给夜雀，随意翻了翻夹层里的假文件，在放行单上粗暴地盖下了电子公章。\n\n“算你识相。滚吧。”\n\n要塞沉重的合金防爆闸门缓缓升起。黎明的第一抹破晓晨光刺破暴雨云层，洒在湿漉漉的停机坪上。夜雀压低风衣帽檐，带着完整的名单隐入了晨光中的车流与雨幕之中。',
       };
       return {
-        text: JSON.stringify(mockObject),
+        content: [{ type: 'text', text: JSON.stringify(mockObject) }],
         finishReason: 'stop',
-        usage: { promptTokens: 30, completionTokens: 120 },
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
+        usage: { inputTokens: 30, outputTokens: 120, totalTokens: 150 },
+        warnings: [],
       };
     }
 
@@ -972,26 +974,22 @@ export class MockLanguageModel implements LanguageModelV1 {
     }
 
     return {
-      text: JSON.stringify(mockObject),
+      content: [{ type: 'text', text: JSON.stringify(mockObject) }],
       finishReason: 'stop',
       usage: {
-        promptTokens: 25,
-        completionTokens: 80,
+        inputTokens: 25,
+        outputTokens: 80,
+        totalTokens: 105,
       },
-      rawCall: {
-        rawPrompt: options.prompt,
-        rawSettings: {},
-      },
+      warnings: [],
     };
   }
 
-  public async doStream(options: LanguageModelV1CallOptions): Promise<{
-    stream: ReadableStream<LanguageModelV1StreamPart>;
-    rawCall: { rawPrompt: unknown; rawSettings: Record<string, unknown> };
+  public async doStream(options: LanguageModelV2CallOptions): Promise<{
+    stream: ReadableStream<LanguageModelV2StreamPart>;
   }> {
     const hasToolResult = options.prompt.some((m) => m.role === 'tool');
-    const regularMode = options.mode?.type === 'regular' ? (options.mode as any) : undefined;
-    const routerToolDef = regularMode?.tools?.find((t: any) => t?.name === 'emit_router_intent');
+    const routerToolDef = (options.tools as any[] | undefined)?.find((t: any) => t?.name === 'emit_router_intent');
     const hasRouterTool = Boolean(routerToolDef);
 
     // 提取最新一条用户消息文本与所有对话/系统文本，决定模拟哪个路由意图
@@ -1066,28 +1064,24 @@ export class MockLanguageModel implements LanguageModelV1 {
                 payload: JSON.stringify({ userPrompt: lastUserText || '设计一个互动影游' }),
               };
 
-      const stream = new ReadableStream<LanguageModelV1StreamPart>({
+      const stream = new ReadableStream<LanguageModelV2StreamPart>({
         start(controller) {
           controller.enqueue({
             type: 'tool-call',
-            toolCallType: 'function',
             toolCallId: `mock_call_${Date.now()}`,
             toolName: 'emit_router_intent',
-            args: JSON.stringify(toolArgs),
+            input: JSON.stringify(toolArgs),
           });
           controller.enqueue({
             type: 'finish',
             finishReason: 'tool-calls',
-            usage: { promptTokens: 15, completionTokens: 25 },
+            usage: { inputTokens: 15, outputTokens: 25, totalTokens: 40 },
           });
           controller.close();
         },
       });
 
-      return {
-        stream,
-        rawCall: { rawPrompt: options.prompt, rawSettings: {} },
-      };
+      return { stream };
     }
 
     let toolVerdict = '';
@@ -1124,21 +1118,20 @@ export class MockLanguageModel implements LanguageModelV1 {
                       : toolVerdict === 'downgraded_modify_to_start_pipeline'
                         ? '当前尚未立项产出，已将您的设想整理为待确认立项提案，请确认后启动推演。'
                         : '你好！我是 MakeMv AI 总导演。我已为您梳理核心设定与冲突张力，随时可以确认下方提议卡片开工，或继续补充细节。';
-    const stream = new ReadableStream<LanguageModelV1StreamPart>({
+    const stream = new ReadableStream<LanguageModelV2StreamPart>({
       start(controller) {
-        controller.enqueue({ type: 'text-delta', textDelta: text });
+        controller.enqueue({ type: 'text-start', id: 'text-1' });
+        controller.enqueue({ type: 'text-delta', id: 'text-1', delta: text });
+        controller.enqueue({ type: 'text-end', id: 'text-1' });
         controller.enqueue({
           type: 'finish',
           finishReason: 'stop',
-          usage: { promptTokens: 10, completionTokens: 20 },
+          usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
         });
         controller.close();
       },
     });
 
-    return {
-      stream,
-      rawCall: { rawPrompt: options.prompt, rawSettings: {} },
-    };
+    return { stream };
   }
 }

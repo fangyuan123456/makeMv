@@ -70,6 +70,23 @@ export const shootingScriptStep = createStep({
       model: LLMProvider.getModel(),
     });
 
+    const matchedPrdClip = (prd.clips || []).find((c: any) => c?.id === input.clipId);
+    const matchedPrdEnding = (prd.endings || []).find((e: any) => e?.id === input.clipId);
+    const matchedPrdInteraction =
+      matchedPrdClip?.interaction ||
+      (prd.interactions || []).find((it: any) => it?.clipId === input.clipId || it?.id === `I_${input.clipId}`);
+    const idleLoopPrompt =
+      typeof matchedPrdInteraction?.idleLoopPrompt === 'string' && matchedPrdInteraction.idleLoopPrompt.trim()
+        ? matchedPrdInteraction.idleLoopPrompt.trim()
+        : undefined;
+    const isEnding = Boolean(matchedPrdEnding) || (sectionMeta as any)?.clipType === 'ending';
+    const targetDurationSec =
+      typeof matchedPrdEnding?.targetDurationSec === 'number'
+        ? matchedPrdEnding.targetDurationSec
+        : isEnding
+          ? 10
+          : undefined;
+
     const prompt = buildShootingScriptPrompt({
       clipId: input.clipId,
       clipTitle,
@@ -81,6 +98,9 @@ export const shootingScriptStep = createStep({
       storyOverview,
       previousClipSummary,
       nextClipSummary,
+      idleLoopPrompt,
+      isEnding,
+      targetDurationSec,
     });
 
     const result = (await generateStructured({
@@ -99,7 +119,7 @@ export const shootingScriptStep = createStep({
     // 服务端通用语义解析器：精准扫描正文对齐角色、道具与场景资产 ID
     let beats = (result.actionBeats || []).map((beat: any, idx: number) => {
       const textToScan = `${beat.beatTitle || ''} ${beat.actionDescription || ''}`;
-      const resolved = resolveEntityBindingsFromText(textToScan, entities);
+      const resolved = resolveEntityBindingsFromText(textToScan, entities, { allowPlainTextFallback: true });
 
       const mergedCharIds = Array.from(new Set([...(beat.characterIds || []), ...resolved.characterIds]));
       const mergedItemIds = Array.from(new Set([...(beat.itemIds || []), ...resolved.itemIds]));

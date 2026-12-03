@@ -18,7 +18,7 @@ import StarterKit from '@tiptap/starter-kit';
 import Mention from '@tiptap/extension-mention';
 import {
   extractSortedEntities,
-  toPureText,
+  toMentionText,
   convertTextToTiptapHtml,
   EntityContainer,
   MentionEntityItem,
@@ -365,12 +365,13 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
             rawText += node.text;
           } else if (node.type.name === 'mention') {
             const l = String(node.attrs?.label ?? node.attrs?.id ?? '').replace(/^[👤🎬📦\s@]+/, '');
-            if (l) rawText += `${l}`;
+            if (l) rawText += `@${l}`;
           } else if (node.type.name === 'hardBreak') {
             rawText += '\n';
           }
         });
-        const normalized = toPureText(rawText, entities);
+        // 编辑态统一使用单一 @实体名；仅折叠重复 @，不再把 @ 剥成纯文本（存储转 {} 由提交边界 toStorageText 负责）
+        const normalized = rawText.replace(/[@＠]{2,}/g, '@');
         if (normalized !== rawText) {
           const newHtml = convertTextToTiptapHtml(normalized, sortedEntities);
           editor.commands.setContent(newHtml, { emitUpdate: false });
@@ -390,10 +391,11 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
     if (value === lastEmittedValueRef.current) return;
 
     lastEmittedValueRef.current = value;
-    const cleanValue = toPureText(value, entities);
+    // 外部值可能是存储形态 {实体名} 或展示形态 @实体名，统一投影为 @ 胶囊
+    const viewValue = toMentionText(value, entities);
 
     if (!editor.isFocused) {
-      editor.commands.setContent(convertTextToTiptapHtml(cleanValue, sortedEntities), { emitUpdate: false });
+      editor.commands.setContent(convertTextToTiptapHtml(viewValue, sortedEntities), { emitUpdate: false });
     }
   }, [value, sortedEntities, editor, entities]);
 

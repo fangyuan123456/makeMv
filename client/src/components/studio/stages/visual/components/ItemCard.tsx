@@ -187,7 +187,7 @@ export const ItemCard: React.FC<ItemCardProps> = ({
           <div className="text-center text-slate-400">
             <span className="text-4xl block mb-2">🧰</span>
             <span className="text-xs font-semibold">待提炼材质</span>
-            <span className="text-[10px] text-slate-400 block mt-0.5">提炼材质词后出图更准</span>
+            <span className="text-[10px] text-slate-400 block mt-0.5">点下方「提取材质」先推演材质与结构</span>
           </div>
         ) : (
           <div className="text-center text-slate-400"><span className="text-4xl block mb-2">🧰</span><span className="text-xs font-semibold">待生成道具特写</span></div>
@@ -218,14 +218,6 @@ export const ItemCard: React.FC<ItemCardProps> = ({
             {isSpecExtracting && (
               <span className="text-[9px] font-semibold text-indigo-600 bg-indigo-50 border border-indigo-200/80 px-1.5 py-0.2 rounded-md animate-pulse">
                 推演材质中…
-              </span>
-            )}
-            {!hasSpec && !isSpecExtracting && (
-              <span
-                className="text-[9px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 px-1.5 py-0.2 rounded-md"
-                title="尚未提炼材质提示词，框内是剧本里的道具描述"
-              >
-                未提炼 · 剧本摘要
               </span>
             )}
           </span>
@@ -263,6 +255,7 @@ export const ItemCard: React.FC<ItemCardProps> = ({
       </div>
 
       <div className="mt-3 flex items-center gap-2">
+        {(hasSpec || item.imageUrl) && (
         <button
           type="button"
           onClick={(e) => {
@@ -274,17 +267,21 @@ export const ItemCard: React.FC<ItemCardProps> = ({
         >
           {uploadingEntityId === itemId ? '上传中...' : '📷 换底图'}
         </button>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onExtractSpec();
-          }}
-          disabled={isSpecExtracting}
-          className="flex-1 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-semibold text-indigo-700 cursor-pointer disabled:opacity-50"
-        >
-          {isSpecExtracting ? '推演中…' : '✨ 提炼特征'}
-        </button>
+        )}
+        {hasSpec && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExtractSpec();
+            }}
+            disabled={isSpecExtracting}
+            className="flex-1 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-semibold text-indigo-700 cursor-pointer disabled:opacity-50"
+            title="重新由 AI 解析剧本并推演该道具的材质与结构"
+          >
+            {isSpecExtracting ? '推演中…' : '✨ 提炼特征'}
+          </button>
+        )}
       </div>
 
       {imageUrl && (
@@ -358,6 +355,9 @@ export const ItemCard: React.FC<ItemCardProps> = ({
           e.stopPropagation();
           if (itemTaskStatus.status === 'failed' && itemTaskStatus.task?.taskId && onRetryTask) {
             onRetryTask(itemTaskStatus.task.taskId);
+          } else if (!hasSpec) {
+            // 尚未提炼材质词：第一步是「提取材质」
+            onExtractSpec();
           } else {
             onGenerate();
           }
@@ -366,6 +366,8 @@ export const ItemCard: React.FC<ItemCardProps> = ({
         className={`mt-3 w-full py-2 rounded-xl border text-xs font-bold disabled:opacity-50 cursor-pointer transition-all ${
           itemTaskStatus.status === 'failed'
             ? 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-700 shadow-2xs'
+            : !hasSpec
+            ? 'bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white shadow-xs active:scale-95'
             : isModified
             ? 'bg-gradient-to-r from-amber-500 via-indigo-600 to-indigo-700 hover:from-amber-600 hover:to-indigo-800 text-white border border-amber-400 shadow-md active:scale-95'
             : 'bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700'
@@ -374,9 +376,11 @@ export const ItemCard: React.FC<ItemCardProps> = ({
         {isGenerating
           ? '渲染中...'
           : isSpecExtracting
-          ? '特征推演中...'
+          ? '提取中...'
           : itemTaskStatus.status === 'failed'
           ? '↺ 重试生成道具特写'
+          : !hasSpec
+          ? '提取提示词'
           : isModified
           ? imageUrl
             ? '✨ 应用修改并重新生成道具'

@@ -34,7 +34,7 @@ export const LookdevRootCanvasCard: React.FC<LookdevRootCanvasCardProps> = ({
         transform: `translate(${node.position.x}px, ${node.position.y}px)`,
         width: node.size?.w || 340,
       }}
-      className={`absolute select-none bg-gradient-to-b from-white to-amber-50/30 rounded-2xl border transition-all duration-200 cursor-move shadow-md hover:shadow-xl ${
+      className={`absolute select-none bg-gradient-to-b from-white to-amber-50/30 rounded-2xl border transition-all duration-200 cursor-pointer shadow-md hover:shadow-xl ${
         isSelected
           ? 'border-amber-500 ring-2 ring-amber-500/25 z-30'
           : 'border-amber-200/90 z-10 hover:border-amber-300'

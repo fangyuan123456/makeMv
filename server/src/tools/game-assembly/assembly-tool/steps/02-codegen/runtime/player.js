@@ -34,9 +34,9 @@ export function play(container, url, onEnded) {
 
   // 每次播放一个代号，旧的异步回调回来时发现代号变了就安静退出
   const gen = state.gen;
-  const finish = () => {
+  const finish = (idleLoopVideoUrl = '') => {
     if (state.gen !== gen) return;
-    teardown(state);
+    enterIdleHold(state, idleLoopVideoUrl);
     if (typeof onEnded === 'function') onEnded();
   };
 
@@ -46,12 +46,12 @@ export function play(container, url, onEnded) {
     .then((media) => {
       if (state.gen !== gen) return;
       if (media.videoUrl) {
-        startVideo(state, media.videoUrl, finish);
+        startVideo(state, media.videoUrl, () => finish(media.idleLoopVideoUrl));
         return;
       }
       setBackground(state, media.background);
       startKeyframes(state, media.keyframes);
-      startTypewriter(state, media.text, gen, finish, media.backgrounds);
+      startTypewriter(state, media.text, gen, () => finish(media.idleLoopVideoUrl), media.backgrounds);
     })
     .catch((err) => {
       if (state.gen !== gen) return;
@@ -94,12 +94,29 @@ function ensureState(container) {
   return state;
 }
 
+/** 播完进入互动待机态：保留末帧画面并叠加呼吸微动（或切换待机循环视频），绝不黑屏清场 */
+function enterIdleHold(state, idleLoopVideoUrl) {
+  stopTimer(state);
+  state.root.classList.remove('is-playing');
+  state.root.classList.add('is-idle-hold');
+  if (idleLoopVideoUrl) {
+    state.root.classList.add('is-video');
+    state.videoEl.loop = true;
+    state.videoEl.muted = true;
+    state.videoEl.src = idleLoopVideoUrl;
+    const p = state.videoEl.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  }
+}
+
 /** 停掉当前这一幕的一切动静，并让还在路上的旧回调失效 */
 function teardown(state) {
   state.gen += 1;
   stopTimer(state);
-  state.root.classList.remove('is-playing', 'is-video');
+  state.root.classList.remove('is-playing', 'is-video', 'is-idle-hold');
   state.textEl.innerHTML = '';
+  state.videoEl.loop = false;
+  state.videoEl.muted = false;
   state.videoEl.pause();
   state.videoEl.removeAttribute('src');
 }
@@ -109,6 +126,10 @@ function stopTimer(state) {
     clearInterval(state.timer);
     clearTimeout(state.timer);
     state.timer = null;
+  }
+  if (state.keyframeTimer) {
+    clearTimeout(state.keyframeTimer);
+    state.keyframeTimer = null;
   }
 }
 
@@ -126,21 +147,23 @@ async function loadMedia(url) {
   // 支持直接传入分幕媒体对象，避免额外的相对网络请求 404
   if (typeof url === 'object' && url !== null) {
     return {
-      videoUrl: url.videoUrl || url.video || url.clipUrl || '',
-      background: url.background || url.imageUrl || url.backgroundImageUrl || '',
+      videoUrl: url.videoUrl || '',
+      idleLoopVideoUrl: url.idleLoopVideoUrl || url.interaction?.idleLoopVideoUrl || '',
+      background: url.background || '',
       backgrounds: Array.isArray(url.backgrounds) ? url.backgrounds.filter(Boolean) : [],
       keyframes: Array.isArray(url.keyframes) ? url.keyframes.filter((x) => x && (x.imageUrl || x.keyframeUrl)) : [],
       text: typeof url.text === 'string' ? url.text : (url.narrativeText || url.title || ''),
     };
   }
 
-  if (VIDEO_RE.test(url)) return { videoUrl: url };
+  if (VIDEO_RE.test(url)) return { videoUrl: url, idleLoopVideoUrl: '' };
 
   const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error(url + ' 读取失败（HTTP ' + res.status + '）');
   const data = await res.json();
   return {
-    videoUrl: data.videoUrl || data.clipUrl || '',
+    videoUrl: data.videoUrl || '',
+    idleLoopVideoUrl: data.idleLoopVideoUrl || '',
     background: data.background || '',
     backgrounds: Array.isArray(data.backgrounds) ? data.backgrounds.filter(Boolean) : [],
     keyframes: Array.isArray(data.keyframes) ? data.keyframes.filter((x) => x && x.imageUrl) : [],

@@ -13,6 +13,7 @@ import type {
   PlanEndPhase,
   PlanStepArtifactRef,
   PlanStepRecord,
+  SubmittableToolSpec,
 } from '../types.js';
 
 /**
@@ -213,4 +214,79 @@ export function formatPipelineEntityLabel(input: Record<string, any>): string {
     return `${kindLabel} [${input.targetId}]`;
   }
   return '';
+}
+
+export interface ProposalOperationGroup {
+  key: string;
+  title: string;
+  tool?: string;
+  children?: Array<{
+    key: string;
+    label: string;
+    tool: string;
+  }>;
+}
+
+/**
+ * 服务端通用工序分组：按目标实体（targetId / shotId）聚合同一目标的多道工序，
+ * 子步骤名直接取自 specs 的 stageName/title，避免前端硬编码任何业务工具名。
+ */
+export function buildOperationGroups(
+  operations: Array<{ tool: string; title?: string; params?: Record<string, any> }>,
+  specs: SubmittableToolSpec[]
+): ProposalOperationGroup[] | undefined {
+  if (!Array.isArray(operations) || operations.length <= 1) return undefined;
+
+  const specByTool = new Map(specs.map((s) => [s.toolName, s]));
+  const groups: ProposalOperationGroup[] = [];
+  const targetGroupMap = new Map<string, ProposalOperationGroup>();
+
+  const extractTargetLabel = (op: { title?: string; params?: Record<string, any> }): string => {
+    const params = op.params || {};
+    if (typeof params.name === 'string' && params.name.trim()) return params.name.trim();
+    if (typeof params.targetName === 'string' && params.targetName.trim()) return params.targetName.trim();
+    const rawTitle = String(op.title || '').trim();
+    const parts = rawTitle.split(/[·・:：\-—]/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2) return parts[parts.length - 1];
+    return formatPipelineEntityLabel(params) || rawTitle || '目标';
+  };
+
+  operations.forEach((op, idx) => {
+    const params = op.params || {};
+    const targetKey =
+      typeof params.targetId === 'string' && params.targetId.trim()
+        ? `target:${params.targetId.trim()}`
+        : typeof params.shotId === 'string' && params.shotId.trim()
+        ? `shot:${params.shotId.trim()}`
+        : null;
+
+    if (targetKey) {
+      let group = targetGroupMap.get(targetKey);
+      if (!group) {
+        group = {
+          key: targetKey,
+          title: extractTargetLabel(op),
+          children: [],
+        };
+        targetGroupMap.set(targetKey, group);
+        groups.push(group);
+      }
+      const spec = specByTool.get(op.tool);
+      group.children!.push({
+        key: `${targetKey}-${op.tool}-${idx}`,
+        label: spec?.stageName || spec?.title || op.title || `步骤 ${idx + 1}`,
+        tool: op.tool,
+      });
+      return;
+    }
+
+    groups.push({
+      key: `op-${idx}`,
+      title: op.title || specByTool.get(op.tool)?.stageName || `步骤 ${idx + 1}`,
+      tool: op.tool,
+    });
+  });
+
+  // 仅当存在至少一个包含子步骤的分组时才返回树结构
+  return groups.some((g) => g.children && g.children.length > 0) ? groups : undefined;
 }

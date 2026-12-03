@@ -13,7 +13,7 @@ import React from 'react';
 import type { ProjectData } from '../../../../types/index.js';
 import { updateShootingScript } from '../../../../lib/api.js';
 import { TiptapMentionEditor } from '../../canvas/TiptapMentionEditor.js';
-import { toMentionText } from '../../canvas/EntityMentionText.js';
+import { toMentionText, toStorageText } from '../../canvas/EntityMentionText.js';
 
 const AutoResizeTextarea: React.FC<{
   value: string;
@@ -199,24 +199,42 @@ export const VisualInspectorPanel: React.FC<VisualInspectorPanelProps> = ({
     : undefined;
   const shootingScript = matchedFilmClip?.shootingScript || matchedRawClip?.shootingScript;
 
-  // 收集当前幕下所有已生成视频的片段，用于按顺序连播整幕预览
-  const clipVideos = React.useMemo(() => {
-    const list = (shots || [])
+  // 收集当前幕下所有已生成视频的片段；若已自动合片则默认将「整幕成片」置顶展示
+  const mergedVideoUrl: string | undefined =
+    (matchedFilmClip as any)?.mergedVideoUrl || (matchedRawClip as any)?.mergedVideoUrl;
+
+  const shotVideoItems = React.useMemo(() => {
+    return (shots || [])
       .filter((s: any) => Boolean(s?.videoUrl))
       .map((s: any, idx: number) => ({
         shotId: s.shotId || s.id || `s_${idx + 1}`,
         title: s.sliceSummary || s.title || `片段 ${idx + 1}`,
         videoUrl: s.videoUrl as string,
+        isMerged: false,
       }));
+  }, [shots]);
+
+  const clipVideos = React.useMemo(() => {
+    const list: Array<{ shotId: string; title: string; videoUrl: string; isMerged?: boolean }> = [];
+    if (mergedVideoUrl && shotVideoItems.length > 1) {
+      list.push({
+        shotId: '__merged__',
+        title: `整幕成片（${shotVideoItems.length} 镜合片）`,
+        videoUrl: mergedVideoUrl,
+        isMerged: true,
+      });
+    }
+    list.push(...shotVideoItems);
     if (list.length === 0 && node.videoUrl) {
       list.push({
         shotId: node.id,
         title: node.title,
         videoUrl: node.videoUrl,
+        isMerged: false,
       });
     }
     return list;
-  }, [shots, node.videoUrl, node.id, node.title]);
+  }, [mergedVideoUrl, shotVideoItems, node.videoUrl, node.id, node.title]);
 
   React.useEffect(() => {
     setActiveVideoIdx(0);
@@ -372,10 +390,15 @@ export const VisualInspectorPanel: React.FC<VisualInspectorPanelProps> = ({
     try {
       setIsSavingScript(true);
       setSaveError(null);
+      // 编辑态为 @实体名，提交服务端统一规约为 {实体名}
+      const storageBeats = beats.map((b: any) => ({
+        ...b,
+        actionDescription: toStorageText(b.actionDescription || '', entities),
+      }));
       const updatedScript = {
         ...shootingScript,
         clipId: currentClipId,
-        actionBeats: beats,
+        actionBeats: storageBeats,
       };
       await updateShootingScript(projectId, currentClipId, updatedScript);
       setOriginalBeatsJson(JSON.stringify(beats));
@@ -712,31 +735,34 @@ export const VisualInspectorPanel: React.FC<VisualInspectorPanelProps> = ({
                 )}
               </div>
 
-              {(clipVideos.length > 1 || (shots.length > 0 && clipVideos.length < shots.length)) && (
+              {(clipVideos.length > 1 || (shots.length > 0 && shotVideoItems.length < shots.length)) && (
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                   {shots.length > 0 && (
                     <span className="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
-                      已生成 {clipVideos.length}/{shots.length}
+                      已生成 {shotVideoItems.length}/{shots.length}
                     </span>
                   )}
-                  {clipVideos.map((cv, idx) => (
-                    <button
-                      key={`${cv.shotId}_${idx}`}
-                      type="button"
-                      onClick={() => {
-                        setAutoAdvancePlay(true);
-                        setActiveVideoIdx(idx);
-                      }}
-                      className={`shrink-0 px-2 py-1 rounded-lg text-[11px] font-medium border transition ${
-                        idx === activeVideoIdx
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                      }`}
-                      title={cv.title}
-                    >
-                      片段 {idx + 1}
-                    </button>
-                  ))}
+                  {clipVideos.map((cv, idx) => {
+                    const shotDisplayIdx = mergedVideoUrl && shotVideoItems.length > 1 ? idx : idx + 1;
+                    return (
+                      <button
+                        key={`${cv.shotId}_${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setAutoAdvancePlay(!cv.isMerged);
+                          setActiveVideoIdx(idx);
+                        }}
+                        className={`shrink-0 px-2 py-1 rounded-lg text-[11px] font-medium border transition ${
+                          idx === activeVideoIdx
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                        title={cv.title}
+                      >
+                        {cv.isMerged ? '🎬 整幕成片' : `片段 ${shotDisplayIdx}`}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>

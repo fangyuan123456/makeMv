@@ -4,7 +4,7 @@
  *
  * 核心架构：
  * 1. 类似即梦画布的自由二维空间：支持平移 (Pan)、平滑缩放 (Zoom)、自适应视图 (Fit View)；
- * 2. 节点自由拖拽移动，松手后轻量同步坐标；
+ * 2. 固定拓扑布局，点击节点卡片选中并打开详情抽屉；
  * 3. 动态 SVG 贝塞尔曲线因果连线，中央标注互动抉择选项；
  * 4. 多候选方案实时挂载与局部单镜头独立渲染。
  */
@@ -203,10 +203,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef({ x: 0, y: 0, mouseX: 0, mouseY: 0 });
 
-  // 节点拖拽状态
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const dragStartRef = useRef({ mouseX: 0, mouseY: 0, nodeX: 0, nodeY: 0 });
-
   const containerRef = useRef<HTMLDivElement>(null);
 
   const { clip: resolvedClip, shots: resolvedClipShots } = useMemo(
@@ -387,7 +383,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   // 4. 画布视口平移（纯点击画布空白处松手时取消当前镜头选中）
   const handleMouseDown = (e: React.MouseEvent) => {
     // 若点击的是卡片或按钮，不触发视口拖拽
-    if ((e.target as HTMLElement).closest('.cursor-move, button')) return;
+    if ((e.target as HTMLElement).closest('[data-canvas-node], button')) return;
 
     setIsPanning(true);
     panStartRef.current = {
@@ -404,27 +400,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         x: e.clientX - panStartRef.current.x,
         y: e.clientY - panStartRef.current.y,
       });
-      return;
-    }
-
-    if (draggingNodeId && canvasData) {
-      const dx = (e.clientX - dragStartRef.current.mouseX) / zoom;
-      const dy = (e.clientY - dragStartRef.current.mouseY) / zoom;
-
-      const newX = Math.round(dragStartRef.current.nodeX + dx);
-      const newY = Math.round(dragStartRef.current.nodeY + dy);
-
-      const targetNode = canvasData.nodes[draggingNodeId];
-      if (targetNode) {
-        const nextNodes = {
-          ...canvasData.nodes,
-          [draggingNodeId]: {
-            ...targetNode,
-            position: { x: newX, y: newY },
-          },
-        };
-        setCanvasData({ ...canvasData, nodes: nextNodes });
-      }
     }
   };
 
@@ -439,28 +414,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       }
       setIsPanning(false);
     }
-    if (draggingNodeId && canvasData) {
-      saveCanvasState(canvasData);
-      setDraggingNodeId(null);
-    }
   };
 
-  // 5. 节点拖拽启动
-  const startDragNode = (nodeId: string, e: React.MouseEvent) => {
-    if (!canvasData?.nodes[nodeId]) return;
-    if (canvasData.nodes[nodeId].isUnlocked === false) return;
-    setDraggingNodeId(nodeId);
-    setSelectedNodeId(nodeId);
-    const node = canvasData.nodes[nodeId];
-    dragStartRef.current = {
-      mouseX: e.clientX,
-      mouseY: e.clientY,
-      nodeX: node.position.x,
-      nodeY: node.position.y,
-    };
-  };
-
-  // 6. 切换候选视频
+  // 5. 切换候选视频
   const handleSelectCandidate = async (nodeId: string, taskId: string) => {
     try {
       await selectCanvasCandidate(projectId, nodeId, taskId);
@@ -858,7 +814,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   // 上报分镜画布自身焦点（必须位于所有条件 return 之前，严格遵守 React Hooks 顺序）
   const canvasFocus = useMemo(
     () => ({
-      location: clipTitle ? `演绎片段画布 · ${clipTitle}` : '演绎片段画布',
+      location: clipTitle ? `分幕分镜画布 · ${clipTitle}` : '分幕分镜画布',
       target: selectedCanvasNode
         ? {
             kind: 'shot',
@@ -921,9 +877,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           {nodesList.map((node) => (
             <div
               key={node.id}
+              data-canvas-node="true"
               onMouseDown={(e) => {
                 e.stopPropagation();
-                startDragNode(node.id, e);
               }}
             >
               {node.type === 'lookdev_root' ? (
@@ -938,12 +894,26 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   node={node}
                   entities={lookdevEntities}
                   isSelected={selectedNodeId === node.id}
-                  isExtractingPrompt={tasks.some(
-                    (t) =>
-                      (t.status === 'running' || t.status === 'pending') &&
-                      t.toolName === 'film.shot_motion_prompt' &&
-                      t.input?.shotId === node.shotId
-                  )}
+                  runningTaskStatus={(() => {
+                    const active = tasks.find(
+                      (t) => t.status === 'running' && t.input?.shotId === node.shotId
+                    );
+                    if (!active) return null;
+                    switch (active.toolName) {
+                      case 'film.shot_frame_prompt':
+                        return { title: '推演首帧提示词中...', subtitle: '正在生成首帧视觉构图词' };
+                      case 'film.shot_keyframe':
+                        return { title: '生成关键帧中...', subtitle: '正在渲染镜头首帧画面' };
+                      case 'film.shot_motion_prompt':
+                        return { title: '推演动态提示词中...', subtitle: '正在生成视频动作与运镜词' };
+                      case 'film.shot_video':
+                        return { title: '生成演绎视频中...', subtitle: '正在渲染镜头动态视频' };
+                      case 'film.image_upscale':
+                        return { title: '高清超分处理中...', subtitle: '正在提升画面清晰度' };
+                      default:
+                        return { title: '处理中...', subtitle: '正在执行镜头生成任务' };
+                    }
+                  })()}
                   onSelect={() => setSelectedNodeId(node.id)}
                   onOpenDrillDown={() => setSelectedNodeId(node.id)}
                 />

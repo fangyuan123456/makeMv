@@ -16,12 +16,13 @@ import {
   parseTextToSegments,
   toPureText,
   toMentionText,
+  toStorageText,
   getBoundEntities,
 } from '../../../lib/client-semantic-parser.js';
 
 // 向下兼容导出通用类型与函数
 export type { MentionEntityItem, EntityContainer };
-export { extractSortedEntities, parseTextToSegments, toPureText, toMentionText, getBoundEntities };
+export { extractSortedEntities, parseTextToSegments, toPureText, toMentionText, toStorageText, getBoundEntities };
 
 // 兼容别名
 export const normalizeTextWithMentions = toPureText;

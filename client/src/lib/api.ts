@@ -444,6 +444,27 @@ export async function updateShotContinuity(
   return data;
 }
 
+/** 将指定上游视频的当前时刻定格截取为本镜的专属接戏参考帧（传 clear: true 恢复默认自动逻辑） */
+export async function captureShotContinuityFrame(
+  projectId: string,
+  shotId: string,
+  options: { timeSec?: number; videoUrl?: string; clear?: boolean }
+): Promise<{ success: boolean; shotId: string; timeSec?: number; customContinuityFrameUrl: string | null }> {
+  const res = await fetch(
+    `${API_BASE}/projects/${encodeURIComponent(projectId)}/shots/capture-continuity-frame`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shotId, ...options }),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || '更新接戏参考帧失败');
+  }
+  return data;
+}
+
 /** 基于当前帧图片做 AI 定向微调，产出的一帧自动追加为新版本 */
 export async function refineShotImage(
   projectId: string,

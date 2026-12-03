@@ -257,7 +257,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
   // 触发单角色定妆生图 (单个点击精准锁定，允许强制重新定妆；若有待应用改动自动先落盘保存)
   const handleGenerateCharacter = async (char: any) => {
     const charId = char.characterId || char.id;
-    const originalPrompt = (char.promptZh || char.appearanceSummary || '').trim();
+    const originalPrompt = (char.promptZh || '').trim();
     const draft = promptDrafts[charId];
     if (draft !== undefined && draft.trim() !== originalPrompt) {
       try {
@@ -278,7 +278,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
   // 触发单场景氛围图生成 (单个点击精准锁定，允许强制重新生成；若有待应用改动自动先落盘保存)
   const handleGenerateLocation = async (loc: any) => {
     const locId = loc.locationId || loc.id;
-    const rawPrompt = loc.promptZh || loc.appearanceSummary || loc.atmosphere || '';
+    const rawPrompt = loc.promptZh || '';
     const draftPrompt = promptDrafts[locId];
     const isPromptMod = draftPrompt !== undefined && draftPrompt !== rawPrompt;
 
@@ -319,7 +319,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
   // 触发单道具特写生成 (若有待应用改动自动先落盘保存)
   const handleGenerateItem = async (item: any) => {
     const itemId = item.itemId || item.id;
-    const originalPrompt = (item.promptZh || item.appearanceSummary || '').trim();
+    const originalPrompt = (item.promptZh || '').trim();
     const draft = promptDrafts[itemId];
     if (draft !== undefined && draft.trim() !== originalPrompt) {
       try {
@@ -572,6 +572,8 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
   const isItemEntity = !selectedCharacter && !selectedLocation && Boolean(selectedItem);
   const isLocationEntity = !selectedCharacter && !isItemEntity && Boolean(selectedLocation);
   const activeRefImg = activeSelectedEntity ? getEntityRefImage(activeSelectedEntity) : undefined;
+  // 是否已提炼出生图词（promptZh 为空时，框内只是剧本摘要，第一步应是「提取」）
+  const activeHasSpec = Boolean(String(activeSelectedEntity?.promptZh || '').trim());
 
   // 历史版本库防重复渲染与唯一真理源收敛（杜绝同一 versionId 或 imageUrl 重复追加引发的 React Key 碰撞泄漏）
   const displayVersions = useMemo(() => {
@@ -865,7 +867,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
               const isGen = isCharacterGenerating(char);
               const isSpecExtracting = isEntitySpecExtracting('character', char);
               const isSelected = selectedEntityId === charId;
-              const originalPrompt = char.promptZh || char.appearanceSummary || '';
+              const originalPrompt = char.promptZh || '';
               const hasDraft = promptDrafts[charId] !== undefined;
               const currentPrompt = hasDraft ? promptDrafts[charId] : originalPrompt;
               const isModified = hasDraft && promptDrafts[charId] !== originalPrompt;
@@ -941,7 +943,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
               const isGen = isLocationGenerating(loc);
               const isSpecExtracting = isEntitySpecExtracting('location', loc);
               const isSelected = selectedEntityId === locId;
-              const originalPrompt = loc.promptZh || loc.appearanceSummary || loc.atmosphere || '';
+              const originalPrompt = loc.promptZh || '';
               const hasDraft = promptDrafts[locId] !== undefined;
               const currentPrompt = hasDraft ? promptDrafts[locId] : originalPrompt;
               const isModified = hasDraft && promptDrafts[locId] !== originalPrompt;
@@ -1037,7 +1039,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
               const isGenerating = isItemGenerating(item);
               const isSpecExtracting = isEntitySpecExtracting('item', item);
               const isUpscaling = isEntityUpscaling('item', itemId);
-              const originalPrompt = item.promptZh || item.appearanceSummary || '';
+              const originalPrompt = item.promptZh || '';
               const hasDraft = promptDrafts[itemId] !== undefined;
               const currentPrompt = hasDraft ? promptDrafts[itemId] : originalPrompt;
               const isModified = hasDraft && promptDrafts[itemId] !== originalPrompt;
@@ -1274,6 +1276,15 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
                     return;
                   }
 
+                  // 尚未提炼生图词：第一步是「提取」，不拿剧本摘要直接出图
+                  if (!activeHasSpec) {
+                    handleExtractEntitySpec(
+                      selectedCharacter ? 'character' : isItemEntity ? 'item' : 'location',
+                      activeSelectedEntity
+                    );
+                    return;
+                  }
+
                   if (selectedCharacter) {
                     handleGenerateCharacter(selectedCharacter);
                   } else if (selectedLocation) {
@@ -1294,6 +1305,9 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
                   (selectedCharacter && isCharacterGenerating(selectedCharacter)) ||
                   (selectedLocation && isLocationGenerating(selectedLocation)) ||
                   (selectedItem && isItemGenerating(selectedItem)) ||
+                  (selectedCharacter && isEntitySpecExtracting('character', selectedCharacter)) ||
+                  (selectedLocation && isEntitySpecExtracting('location', selectedLocation)) ||
+                  (selectedItem && isEntitySpecExtracting('item', selectedItem)) ||
                   isBusy
                 }
                 className={`flex-1 py-2.5 rounded-xl text-white text-xs font-bold flex items-center justify-center space-x-1.5 transition shadow-xs disabled:opacity-50 cursor-pointer ${
@@ -1308,6 +1322,16 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
                   (selectedLocation && isLocationGenerating(selectedLocation)) ||
                   (selectedItem && isItemGenerating(selectedItem))
                     ? '处理中...'
+                    : (selectedCharacter && isEntitySpecExtracting('character', selectedCharacter)) ||
+                      (selectedLocation && isEntitySpecExtracting('location', selectedLocation)) ||
+                      (selectedItem && isEntitySpecExtracting('item', selectedItem))
+                    ? '提取中...'
+                    : !activeHasSpec
+                    ? isLocationEntity
+                      ? '提取置景'
+                      : isItemEntity
+                      ? '提取材质'
+                      : '提取提示词'
                     : isEntityChanged
                     ? `应用修改并${
                         activeSelectedEntity.imageUrl

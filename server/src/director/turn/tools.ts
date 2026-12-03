@@ -4,8 +4,11 @@
  * 数据访问通过注入的 host 完成，便于测试覆写 getIntentToolSpecs。
  */
 
+import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { resolveProjectStorySource } from '../../project-store/story-source.js';
 import { createSkillTools } from '../../skills/index.js';
+import { findLatestMasterPlanMessage } from '../session/session-store.js';
+import { isPlanPaused, isPlanRunning } from '../plan/plan-state.js';
 import {
   createIntentTools,
 } from '../intent/intent.js';
@@ -20,6 +23,7 @@ import {
 import type { ConversationMessage, SubmittableToolSpec } from '../types.js';
 
 interface EffectiveClipHost {
+  projectId?: string;
   resolveEffectiveClipId(): string;
 }
 
@@ -38,13 +42,55 @@ export function resolveEffectiveClipId(projectId: string, explicitClipId?: strin
   return clips[0]?.id || '';
 }
 
+/**
+ * 按项目当前产物进度动态解锁合法可起步的工具枚举（Schema-level Affordance）：
+ * - 阶段 1 (planner)：始终可用；
+ * - 阶段 2 (lookdev)：剧本已落盘（有 clipId）后解锁；
+ * - 阶段 3 (storyboard)：阶段 2 资产清单已提且全部实体已定妆后解锁；
+ * - 阶段 4 (game)：阶段 3 已有分镜视频或已有游戏产物后解锁。
+ * 注意：planScope.stopAfter / followUps 仍使用全流程 PIPELINE_STOP_TOOLS，不影响一次规划多阶段。
+ */
 export function getIntentToolSpecs(host: EffectiveClipHost): SubmittableToolSpec[] {
   const clipId = host.resolveEffectiveClipId();
+  const projectId = host.projectId;
+
+  let hasManifest = false;
+  let hasAnyImage = false;
+  let lookdevAllReady = false;
+  let storyboardHasVideo = false;
+  if (projectId && clipId) {
+    const store = ProjectStore.getInstance();
+    const entities = store.getArtifact<any>(projectId, 'lookdev_entities');
+    const allEntities: any[] = [
+      ...(Array.isArray(entities?.characters) ? entities.characters : []),
+      ...(Array.isArray(entities?.locations) ? entities.locations : []),
+      ...(Array.isArray(entities?.items) ? entities.items : []),
+    ];
+    hasManifest = allEntities.length > 0;
+    hasAnyImage = allEntities.some((e) => Boolean(e?.imageUrl));
+    lookdevAllReady = hasManifest && allEntities.every((e) => Boolean(e?.imageUrl));
+
+    const filmSpec = store.getArtifact<any>(projectId, 'film_spec');
+    const clips: any[] = Array.isArray(filmSpec?.clips) ? filmSpec.clips : [];
+    storyboardHasVideo =
+      clips.some((c) => Array.isArray(c?.shots) && c.shots.some((s: any) => Boolean(s?.videoUrl))) ||
+      Boolean(store.getArtifact(projectId, 'game_prd') || store.getArtifact(projectId, 'game_assembly'));
+  }
+
+  const unlockedLookdev = clipId
+    ? lookdevCapabilities().filter((spec) => {
+        if (spec.toolName === 'film.asset_manifest') return true;
+        if (spec.toolName === 'film.entity_spec' || spec.toolName === 'film.lookdev') return hasManifest;
+        if (spec.toolName === 'film.image_upscale') return hasAnyImage;
+        return true;
+      })
+    : [];
+
   const specs = [
     ...plannerCapabilities(),
-    ...lookdevCapabilities(),
-    ...(clipId ? storyboardCapabilities(clipId) : []),
-    ...gameAssemblyCapabilities(),
+    ...unlockedLookdev,
+    ...(clipId && lookdevAllReady ? storyboardCapabilities(clipId) : []),
+    ...(clipId && lookdevAllReady && storyboardHasVideo ? gameAssemblyCapabilities() : []),
   ];
   auditCapabilityRegistration(specs);
   return specs;
@@ -85,18 +131,9 @@ export function buildDefaultTools<TIntent>(
   isSystemTrigger = false,
   hasPending = hasPendingProposal(host)
 ): Record<string, any> | undefined {
-  const latestMasterPlan = [...host.getMessages()]
-    .reverse()
-    .find((m) => m.metadata?.masterPlan && Array.isArray(m.planSteps) && m.planSteps.length > 0);
-  const hasPausedPlan = Boolean(latestMasterPlan?.metadata?.masterPlanPaused && !latestMasterPlan?.metadata?.masterPlanStopped);
-  const hasRunningPlan = Boolean(
-    latestMasterPlan &&
-    !latestMasterPlan.metadata?.masterPlanPaused &&
-    !latestMasterPlan.metadata?.masterPlanStopped &&
-    latestMasterPlan.taskStatus !== 'completed' &&
-    latestMasterPlan.taskStatus !== 'failed' &&
-    latestMasterPlan.taskStatus !== 'cancelled'
-  );
+  const latestMasterPlan = findLatestMasterPlanMessage(host.getMessages());
+  const hasPausedPlan = isPlanPaused(latestMasterPlan);
+  const hasRunningPlan = isPlanRunning(latestMasterPlan);
 
   const intentTools = createIntentTools(
     host.getIntentToolSpecs(),

@@ -65,6 +65,10 @@ export async function renderViewportContextSection(options: RenderViewportOption
         .map((img, i) => `图${i + 1}${img.role ? `[${img.role}]` : ''}:${img.label}`)
         .join('、');
       lines.push(`- 实时画面观察（${titles}）：\n${visualObservation}`);
+    } else {
+      lines.push(
+        `- 实时画面观察失败：本轮视觉感知服务暂时不可用，你无法看到上述图片内容；若创作者依赖图片指代具体对象或局部画面，请如实告知当前无法看图并请文字指明目标，严禁猜测图内内容。`
+      );
     }
   }
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import type { PlanPhasePreview } from '../../../lib/DirectorConversation.js';
+import type { PlanPhasePreview, PlanStepRecord } from '../../../lib/DirectorConversation.js';
 import { PlanHierarchyTree } from './PlanHierarchyTree.js';
 
 interface ProposalCardProps {
@@ -9,7 +9,11 @@ interface ProposalCardProps {
   accentClassName?: string;
 }
 
-const SHOT_TOOLS = new Set(['film.shot_motion_prompt', 'film.shot_video']);
+interface DisplayChild {
+  key: string;
+  label: string;
+  tool?: string;
+}
 
 interface DisplayRow {
   key: string;
@@ -17,6 +21,7 @@ interface DisplayRow {
   tool?: string;
   group?: boolean;
   detail?: string;
+  children?: DisplayChild[];
 }
 
 export const ProposalCard: React.FC<ProposalCardProps> = ({
@@ -36,38 +41,72 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
 
   // 镜头工序（动态提示词 + 视频渲染）在方案卡上收敛成一行「视频生成」：
   // 台本未提取前镜头清单不确定，逐镜列出既有误导又会用旧镜头编号。
-  const shotOps = operations.filter((op: any) => SHOT_TOOLS.has(op.tool));
-  const plainOps = operations.filter((op: any) => !SHOT_TOOLS.has(op.tool));
-  const displayRows: DisplayRow[] = plainOps.map((op: any, i: number) => ({
-    key: `plain-${i}`,
-    title: op.title || `步骤 ${i + 1}`,
-    tool: op.tool,
-  }));
-  const scriptPending = plainOps.some((op: any) => op.tool === 'film.shooting_script');
-  const scopeEndTool = proposal.planScope?.endTool as string | undefined;
-  const scopeReachesVideo =
-    scopeEndTool === 'film.shot_video' || scopeEndTool === 'film.shot_motion_prompt';
-  // 有镜头步骤就收敛成一行；本轮重提台本且范围到视频时，镜头由编排器台本后续跑，也要给出占位行
-  if (shotOps.length > 0 || (scopeReachesVideo && scriptPending)) {
-    displayRows.push({
-      key: 'video-generation',
-      title: '视频生成',
-      group: true,
-      detail: scriptPending ? '台本提取后逐镜展开' : '逐镜动态推演 + 视频渲染',
-    });
-  }
+  const serverGroups: DisplayRow[] | undefined =
+    Array.isArray(proposal.operationGroups) && proposal.operationGroups.length > 0
+      ? proposal.operationGroups
+      : undefined;
+
+  const displayRows: DisplayRow[] = serverGroups
+    ? [...serverGroups]
+    : operations.map((op: any, i: number) => ({
+        key: `op-${i}`,
+        title: op.title || `步骤 ${i + 1}`,
+        tool: op.tool,
+      }));
+
+  const totalStepCount = displayRows.reduce(
+    (sum, row) => sum + (row.children?.length ? row.children.length : 1),
+    0
+  );
 
   const singleStepDiffers =
     !isMultiPhase &&
-    displayRows.length === 1 &&
+    totalStepCount === 1 &&
     displayRows[0]?.title &&
     displayRows[0].title !== title;
 
   const badgeText = planPhases
     ? `联合计划 · ${planPhases.length} 阶段`
-    : displayRows.length > 1
-    ? `执行计划 · ${displayRows.length} 步`
+    : totalStepCount > 1
+    ? `执行计划 · ${totalStepCount} 步`
     : '待确认方案';
+
+  const previewSteps: PlanStepRecord[] | undefined =
+    planPhases && operations.length > 0
+      ? operations.map((op: any, idx: number) => {
+          const tool = String(op.tool || '');
+          const matchedPhase = planPhases.find((p) => p.tools.some((t) => t.tool === tool));
+          const params = op.params || {};
+          const rawTitle = String(op.title || '').trim();
+          const titleParts = rawTitle.split(/[·・:：\-—]/).map((s: string) => s.trim()).filter(Boolean);
+          const entityLabel =
+            params.name ||
+            params.targetName ||
+            (titleParts.length >= 2 ? titleParts[titleParts.length - 1] : undefined);
+          return {
+            stepIndex: idx,
+            taskId: `preview_${idx}_${tool}`,
+            tool,
+            title: rawTitle || `步骤 ${idx + 1}`,
+            status: 'pending' as const,
+            phaseId: matchedPhase?.phaseId,
+            phaseTitle: matchedPhase?.phaseTitle,
+            ...(params.targetId || params.shotId || params.clipId
+              ? {
+                  artifactRef: {
+                    tab: 'visual' as const,
+                    label: rawTitle || tool,
+                    ...(params.targetKind ? { targetKind: params.targetKind } : {}),
+                    ...(params.targetId ? { targetId: params.targetId } : {}),
+                    ...(entityLabel ? { entityLabel } : {}),
+                    ...(params.clipId ? { clipId: params.clipId } : {}),
+                    ...(params.shotId ? { shotId: params.shotId } : {}),
+                  },
+                }
+              : {}),
+          };
+        })
+      : undefined;
 
   return (
     <div className="mt-3 rounded-xl border border-slate-200/90 bg-slate-50/75 overflow-hidden shadow-xs">
@@ -98,29 +137,40 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
         )}
 
         {planPhases ? (
-          <PlanHierarchyTree planPhases={planPhases} />
-        ) : displayRows.length > 1 ? (
-          <div className="rounded-lg border border-slate-200/80 bg-white divide-y divide-slate-100 max-h-48 overflow-y-auto">
+          <PlanHierarchyTree planPhases={planPhases} planSteps={previewSteps} />
+        ) : totalStepCount > 1 ? (
+          <div className="rounded-lg border border-slate-200/80 bg-white divide-y divide-slate-100 max-h-56 overflow-y-auto">
             {displayRows.map((row, index) => (
-              <div
-                key={row.key}
-                className="flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-[11px] text-slate-700"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-4 h-4 rounded bg-slate-100 text-slate-500 font-mono text-[10px] font-semibold flex items-center justify-center shrink-0">
-                    {index + 1}
-                  </span>
-                  <div className="min-w-0 leading-tight">
-                    <div className="truncate">{row.title}</div>
-                    {row.detail && (
-                      <div className="text-[10px] text-slate-400 truncate">{row.detail}</div>
-                    )}
+              <div key={row.key} className="px-2.5 py-1.5 text-[11px] text-slate-700">
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-4 h-4 rounded bg-slate-100 text-slate-500 font-mono text-[10px] font-semibold flex items-center justify-center shrink-0">
+                      {index + 1}
+                    </span>
+                    <div className="min-w-0 leading-tight">
+                      <div className={`truncate ${row.children?.length ? 'font-medium text-slate-800' : ''}`}>
+                        {row.title}
+                      </div>
+                      {row.detail && (
+                        <div className="text-[10px] text-slate-400 truncate">{row.detail}</div>
+                      )}
+                    </div>
                   </div>
                 </div>
-                {row.tool && (
-                  <span className="text-[10px] text-slate-400 font-mono shrink-0 hidden sm:inline">
-                    {row.tool}
-                  </span>
+                {row.children && row.children.length > 0 && (
+                  <div className="mt-1 ml-6 pl-2.5 border-l border-slate-200 space-y-1">
+                    {row.children.map((child) => (
+                      <div
+                        key={child.key}
+                        className="flex items-center justify-between gap-2 text-[11px] text-slate-600"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="w-1 h-1 rounded-full bg-slate-300 shrink-0" />
+                          <span className="truncate">{child.label}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             ))}

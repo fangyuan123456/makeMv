@@ -74,6 +74,8 @@ export interface MediaCompileInput {
   instruction?: string;  // 微调指令
   poseDirective?: any;   // 动作姿态硬约束
   overrideNegativePrompt?: string;
+  /** 是否在正文完全无 {实体名} 标记时允许降级为纯文本扫描（默认 false，严格只认 {实体名}） */
+  allowPlainTextFallback?: boolean;
 }
 
 export interface CompiledMediaResult {
@@ -96,11 +98,13 @@ function escapeRegExp(string: string): string {
 
 /**
  * 通用实体绑定解析器：
- * 从纯文本中按法定标准全名（长名优先 + 占位遮罩）提取已出现的角色、道具和场景资产引用及其对应图片
+ * 默认严格只解析显式 {实体名} 标记；仅当调用方显式传入 allowPlainTextFallback: true
+ * （如未标记的纯文本摄制台本粗提取）且正文无 {} 标记时，才降级为长名优先 + 占位遮罩扫描。
  */
 export function resolveEntityBindingsFromText(
   text: string,
-  entities: AvailableEntitiesInput = {}
+  entities: AvailableEntitiesInput = {},
+  options: { allowPlainTextFallback?: boolean } = {}
 ): ResolvedEntityBindings {
   if (!text) {
     return {
@@ -113,7 +117,17 @@ export function resolveEntityBindingsFromText(
     };
   }
 
-  // 1. 角色匹配 (长名优先 + 占位遮罩，杜绝“陈小满爷爷”误触发子词“陈小满”)
+  const braceTokens = Array.from(text.matchAll(/\{([^{}\n]+)\}/g)).map((m) => m[1].trim());
+  const braceSet = new Set(braceTokens);
+  const allRegisteredNames = new Set<string>([
+    ...(entities.characters || []).map((c) => c.name?.trim()).filter((n): n is string => Boolean(n)),
+    ...(entities.items || []).map((it) => it.name?.trim()).filter((n): n is string => Boolean(n)),
+    ...(entities.locations || []).map((l) => l.name?.trim()).filter((n): n is string => Boolean(n)),
+  ]);
+  const useExplicitBraces =
+    !options.allowPlainTextFallback || braceTokens.some((token) => allRegisteredNames.has(token));
+
+  // 1. 角色匹配（存在显式 {实体名} 时精确查表；否则长名优先 + 占位遮罩）
   const availableChars: MatchedCharacter[] = (entities.characters || [])
     .map((c) => ({
       characterId: c.characterId || c.id || '',
@@ -130,7 +144,12 @@ export function resolveEntityBindingsFromText(
   let charScanText = text;
 
   for (const c of availableChars) {
-    if (charScanText.includes(c.name)) {
+    if (useExplicitBraces) {
+      if (braceSet.has(c.name)) {
+        matchedChars.push(c);
+        matchedCharIds.add(c.characterId);
+      }
+    } else if (charScanText.includes(c.name)) {
       matchedChars.push(c);
       matchedCharIds.add(c.characterId);
       charScanText = charScanText.replaceAll(c.name, '§'.repeat(c.name.length));
@@ -142,7 +161,7 @@ export function resolveEntityBindingsFromText(
     .map((c) => c.imageUrl)
     .filter((img): img is string => Boolean(img));
 
-  // 2. 道具匹配 (长名优先 + 占位遮罩)
+  // 2. 道具匹配（存在显式 {实体名} 时精确查表；否则长名优先 + 占位遮罩）
   const availableItems: MatchedItem[] = (entities.items || [])
     .map((it) => ({
       itemId: it.itemId || it.id || '',
@@ -158,7 +177,12 @@ export function resolveEntityBindingsFromText(
   let itemScanText = text;
 
   for (const it of availableItems) {
-    if (itemScanText.includes(it.name)) {
+    if (useExplicitBraces) {
+      if (braceSet.has(it.name)) {
+        matchedItems.push(it);
+        matchedItemIds.add(it.itemId);
+      }
+    } else if (itemScanText.includes(it.name)) {
       matchedItems.push(it);
       matchedItemIds.add(it.itemId);
       itemScanText = itemScanText.replaceAll(it.name, '§'.repeat(it.name.length));
@@ -170,7 +194,7 @@ export function resolveEntityBindingsFromText(
     .map((it) => it.imageUrl)
     .filter((img): img is string => Boolean(img));
 
-  // 3. 场景匹配 (长名优先 + 占位遮罩)
+  // 3. 场景匹配（存在显式 {实体名} 时精确查表；否则长名优先）
   const availableLocs: MatchedLocation[] = (entities.locations || [])
     .map((l) => ({
       locationId: l.locationId || l.id || '',
@@ -184,7 +208,7 @@ export function resolveEntityBindingsFromText(
 
   let matchedLoc: MatchedLocation | undefined;
   for (const l of availableLocs) {
-    if (text.includes(l.name)) {
+    if (useExplicitBraces ? braceSet.has(l.name) : text.includes(l.name)) {
       matchedLoc = l;
       break;
     }
@@ -268,7 +292,9 @@ export function compileMediaPrompt(input: MediaCompileInput): CompiledMediaResul
   } = input;
 
   const rawBase = (text || '').trim();
-  const resolved = resolveEntityBindingsFromText(rawBase, entities);
+  const resolved = resolveEntityBindingsFromText(rawBase, entities, {
+    allowPlainTextFallback: input.allowPlainTextFallback,
+  });
 
   // 1. 编排参考图有序队列
   const references: KeyframeReferenceEntry[] = [];
@@ -341,9 +367,25 @@ export function compileMediaPrompt(input: MediaCompileInput): CompiledMediaResul
     }
   }
 
+  const braceTokens = Array.from(rawBase.matchAll(/\{([^{}\n]+)\}/g)).map((m) => m[1].trim());
+  const braceSet = new Set(braceTokens);
+  const allRegisteredNames = new Set<string>([
+    ...(entities.characters || []).map((c) => c.name?.trim()).filter((n): n is string => Boolean(n)),
+    ...(entities.items || []).map((it) => it.name?.trim()).filter((n): n is string => Boolean(n)),
+    ...(entities.locations || []).map((l) => l.name?.trim()).filter((n): n is string => Boolean(n)),
+  ]);
+  const hasExplicitBraces = braceTokens.some((token) => allRegisteredNames.has(token));
+  const useStrictBraces = !input.allowPlainTextFallback || hasExplicitBraces;
+
   // 2. 智能多模态图文注意力编译：正文中的纯全名自动对齐映射为 <imageN>(实体名)
   let normalizedBase = rawBase;
   const referencedNames = new Set<string>();
+
+  const replaceOutsideImageTags = (input: string, regex: RegExp, replacement: string): string =>
+    input
+      .split(/(<image\d+>\([^)]*\))/g)
+      .map((part, idx) => (idx % 2 === 1 ? part : part.replace(regex, replacement)))
+      .join('');
 
   if (references.length > 0) {
     const indexedRefs = references
@@ -359,15 +401,20 @@ export function compileMediaPrompt(input: MediaCompileInput): CompiledMediaResul
     for (const item of indexedRefs) {
       if (item.name) {
         referencedNames.add(item.name);
-        const atRegex = new RegExp(`[@＠]\\s*${escapeRegExp(item.name)}`, 'g');
-        normalizedBase = normalizedBase.replace(atRegex, item.tag);
+        const braceRegex = new RegExp(`\\{\\s*${escapeRegExp(item.name)}\\s*\\}`, 'g');
+        normalizedBase = replaceOutsideImageTags(normalizedBase, braceRegex, item.tag);
 
-        const plainRegex = new RegExp(`(?<!<image\\d+>\\()${escapeRegExp(item.name)}`, 'g');
-        normalizedBase = normalizedBase.replace(plainRegex, item.tag);
+        const atRegex = new RegExp(`[@＠]\\s*${escapeRegExp(item.name)}`, 'g');
+        normalizedBase = replaceOutsideImageTags(normalizedBase, atRegex, item.tag);
+
+        if (!useStrictBraces) {
+          const plainRegex = new RegExp(escapeRegExp(item.name), 'g');
+          normalizedBase = replaceOutsideImageTags(normalizedBase, plainRegex, item.tag);
+        }
       }
       if (item.id) {
         const idRegex = new RegExp(`[@＠]\\s*${escapeRegExp(item.id)}\\b`, 'g');
-        normalizedBase = normalizedBase.replace(idRegex, item.tag);
+        normalizedBase = replaceOutsideImageTags(normalizedBase, idRegex, item.tag);
       }
     }
 
@@ -390,19 +437,25 @@ export function compileMediaPrompt(input: MediaCompileInput): CompiledMediaResul
 
   for (const item of allEntityItems) {
     if (!item.name || referencedNames.has(item.name)) continue;
+    if (useStrictBraces && !braceSet.has(item.name)) continue;
 
     const visualDesc = item.promptZh || item.appearanceSummary || item.atmosphere;
     if (!visualDesc) continue;
 
     const fallbackText = `${item.name}（${visualDesc}）`;
-    if (normalizedBase.includes(item.name)) {
-      const plainNameRegex = new RegExp(`(?<!<image\\d+>\\()${escapeRegExp(item.name)}`, 'g');
-      normalizedBase = normalizedBase.replace(plainNameRegex, fallbackText);
+    if (useStrictBraces) {
+      const braceRegex = new RegExp(`\\{\\s*${escapeRegExp(item.name)}\\s*\\}`, 'g');
+      normalizedBase = replaceOutsideImageTags(normalizedBase, braceRegex, fallbackText);
+    } else if (normalizedBase.includes(item.name)) {
+      const plainNameRegex = new RegExp(escapeRegExp(item.name), 'g');
+      normalizedBase = replaceOutsideImageTags(normalizedBase, plainNameRegex, fallbackText);
     }
   }
 
-  // 4. 终极净化：剥离任何遗留的 @ 符号
-  normalizedBase = normalizedBase.replace(/[@＠]link(?:\([^)]*\))?/g, '前序镜头接戏状态');
+  // 4. 终极净化：剥离任何遗留的 @ 与 {} 定界符
+  normalizedBase = normalizedBase
+    .replace(/\{([^{}\n]+)\}/g, '$1')
+    .replace(/[@＠]link(?:\([^)]*\))?/g, '前序镜头接戏状态');
   normalizedBase = normalizedBase.replace(/[@＠](?:frame_0|first_frame|首帧)/g, '起幅');
   normalizedBase = normalizedBase.replace(/[@＠]([a-zA-Z0-9_\u4e00-\u9fa5]+)/g, '$1');
 

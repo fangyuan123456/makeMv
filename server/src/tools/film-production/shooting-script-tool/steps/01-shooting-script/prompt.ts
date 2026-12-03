@@ -18,6 +18,9 @@ export function buildShootingScriptPrompt(params: {
   storyOverview?: string;
   previousClipSummary?: string;
   nextClipSummary?: string;
+  idleLoopPrompt?: string;
+  isEnding?: boolean;
+  targetDurationSec?: number;
 }): string {
   if (!params.narrativeText.trim()) throw new Error('摄制台本生成需要非空剧情正文');
 
@@ -32,7 +35,18 @@ export function buildShootingScriptPrompt(params: {
     storyOverview,
     previousClipSummary,
     nextClipSummary,
+    idleLoopPrompt,
+    isEnding = false,
+    targetDurationSec,
   } = params;
+
+  const beatCountDirective = isEnding
+    ? `本节点为【独立终局微短片（总目标时长约 ${targetDurationSec || 10} 秒）】：请紧凑拆分为 **1~2 个高密度收束片段**（总 \`estimatedSeconds\` 控制在 **8~14 秒**），留在当前母场景内完成核心反转与物理定格收尾，严禁注水拉长成 4~6 段！`
+    : `将本幕按完整事件或空间转换拆分为 **3~6 个连续剧情片段**，每段 \`estimatedSeconds\` 控制在 **6~15 秒**（只有独立短转场才用 3~5 秒）；`;
+
+  const idleLoopBlock = idleLoopPrompt
+    ? `\n【幕末待机微循环落幅约束（重要）】：\n本幕播放完毕后将直接切入交互等待期，其待机循环画面为：「${idleLoopPrompt}」。\n请确保本幕**最后一个片段（末镜）**在结尾自然收束到该站位、光影与微动状态，便于播放器无缝悬停/循环进入互动界面！\n`
+    : '';
 
   return `你是一名国际顶级电影摄影指导兼执行总导演（Executive Director & Director of Photography）。
 你现在正在工序 2【分镜台本制作工坊】中，专职负责将分幕【${clipId} · ${clipTitle}】的故事剧本升级为【工业级视听摄制台本（Shooting Script）】。
@@ -43,7 +57,7 @@ ${previousClipSummary ? `【前序剧情承接（前幕因果）】：\n${previo
 \`\`\`markdown
 ${narrativeText}
 \`\`\`
-${nextClipSummary ? `【后续剧情预期（后幕走向）】：\n${nextClipSummary}\n` : ''}
+${nextClipSummary ? `【后续剧情预期（后幕走向）】：\n${nextClipSummary}\n` : ''}${idleLoopBlock}
 
 【法定资产库标准清单（必须严格使用标准 ID 与规范名称，杜绝私自捏造）】：
 - 登场角色库:
@@ -65,7 +79,7 @@ ${instruction ? `【创作者导演要求】：\n${instruction}\n` : ''}
 
 2. 【剧情片段拆分原则（按事件分段，严格控制时长容量预算）】：
    - 【按完整戏剧事件/空间切换分段】：
-     * 将本幕按完整事件或空间转换拆分为 **3~6 个连续剧情片段**，每段 \`estimatedSeconds\` 控制在 **6~15 秒**（只有独立短转场才用 3~5 秒）；
+     * ${beatCountDirective}
      * **【⭐ 15秒防超载容量红线】**：正常影视语速（含停顿与喘息）约为 **3～3.5 字/秒**，单个片段**台词总字数严格不超过 40 字**、核心物理动作不超过 2~3 个，确保 \`estimatedSeconds\` 足以自然演完且首尾有呼吸余量；
      * 同一场短促对话可保留在同一个片段内；若连续对话超过 40 字或包含多轮复杂动作，**严禁硬塞进单个 15 秒片段**，必须按话轮或情绪转折自然拆分为两段连续片段（如 9 秒 + 10 秒），由下游连续承接末帧无缝衔接；
    - 【场景归属与位置锚定 (locationId & location)】：

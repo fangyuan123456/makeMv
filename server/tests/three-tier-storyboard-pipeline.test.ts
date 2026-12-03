@@ -16,6 +16,12 @@ import {
   buildShotMotionPromptPrompt,
   buildShotMotionModifierPrompt,
 } from '../src/tools/film-production/shot-motion-prompt-tool/index.js';
+import {
+  ShotMotionContinuityPlanSchema,
+  ShotMotionPlanSchema,
+  assembleShotVideoPrompt,
+  extractLastCameraBeat,
+} from '../src/tools/film-production/shot-motion-prompt-tool/steps/01-motion-prompt/schema.js';
 
 describe('Storyboard Pipeline SSOT (Shooting Script & Shot Motion Prompt)', () => {
   it('1. ShootingScriptTool 一步到位生成时空环境锁与全量原子镜头台本', () => {
@@ -121,5 +127,98 @@ describe('Storyboard Pipeline SSOT (Shooting Script & Shot Motion Prompt)', () =
     assert.ok(shootingPrompt.includes('时空与光影环境锁'));
     assert.ok(shootingPrompt.includes('专业电影文学语言与法定标准名称'));
     assert.ok(shootingPrompt.includes('专注客观可视的物理表演与场面调度'));
+  });
+
+  it('7. 仅无承接起幅的镜头要求机位1写明摄影机方位，同场景连续镜头移除 staging 槽位', () => {
+    assert.ok('staging' in ShotMotionPlanSchema.shape);
+    assert.ok(!('staging' in ShotMotionContinuityPlanSchema.shape));
+
+    const base = { shotId: 'c1-01', title: '定场', sceneSubject: '人物跪于灵桌前' };
+    const firstShot = buildShotMotionPromptPrompt({
+      shot: base,
+      clipTitle: '夜归',
+      locationSpatialLayout: '灵桌居中，纸人在画左。',
+    });
+    assert.ok(firstShot.includes('无承接起幅规则'));
+    assert.ok(firstShot.includes('机位1 必须写明摄影机相对人物与关键地标的方位'));
+    assert.ok(firstShot.includes('ShotMotionPlanSchema'));
+    assert.ok(firstShot.includes('灵桌居中，纸人在画左。'));
+
+    const sameScene = buildShotMotionPromptPrompt({
+      shot: { ...base, shotId: 'c1-02', continuityMode: 'auto' },
+      clipTitle: '夜归',
+      previousShot: { shotId: 'c1-01', title: '定场', isSameScene: true },
+      locationSpatialLayout: '灵桌居中，纸人在画左。',
+    });
+    assert.ok(!sameScene.includes('无承接起幅规则'));
+    assert.ok(sameScene.includes('ShotMotionContinuityPlanSchema'));
+    assert.ok(sameScene.includes('接戏留空规则'));
+    // 同场景连续镜头屏蔽带画左/画右的文字布局锁，避免瞎写方位打架参考图
+    assert.ok(!sameScene.includes('灵桌居中，纸人在画左。'));
+
+    const continuityAssembled = assembleShotVideoPrompt({
+      beats: [{ timeRange: '0—4秒', framing: '中景固定', inFrameAction: '{角色A}肩头僵直，缓缓抬头。' }],
+      hasDialogue: false,
+    });
+    assert.ok(!continuityAssembled.includes('人物站位：'));
+    assert.ok(continuityAssembled.startsWith('[机位1·0—4秒·中景固定]'));
+
+    const detached = buildShotMotionPromptPrompt({
+      shot: { ...base, shotId: 'c1-02', continuityMode: 'detached' },
+      clipTitle: '夜归',
+      previousShot: { shotId: 'c1-01', title: '定场', isSameScene: true },
+      locationSpatialLayout: '灵桌居中，纸人在画左。',
+    });
+    assert.ok(detached.includes('无承接起幅规则'));
+    assert.ok(detached.includes('灵桌居中，纸人在画左。'));
+
+    const crossScene = buildShotMotionPromptPrompt({
+      shot: { ...base, shotId: 'c2-01' },
+      clipTitle: '夜归',
+      previousShot: { shotId: 'c1-05', title: '收尾', isSameScene: false },
+    });
+    assert.ok(crossScene.includes('无承接起幅规则'));
+  });
+
+  it('6. 结构化分槽组装 videoPrompt 与前序末尾机位裁切', () => {
+    const prevPrompt = [
+      '人物站位：旧场景陈设描述，不应带入下一镜。',
+      '[机位1·0—4秒·全景固定]：前序开场动作。',
+      '[机位2·4—8秒·中景固定]：{角色A}停在桌前，右手握着灯盏。',
+      '音频要求：全片无对白、无人声说话，仅保留纯环境音与物理拟音。',
+    ].join('\n');
+
+    const lastBeat = extractLastCameraBeat(prevPrompt);
+    assert.ok(!lastBeat.includes('旧场景陈设描述'));
+    assert.ok(lastBeat.startsWith('[机位2·4—8秒·中景固定]'));
+    assert.ok(!lastBeat.includes('音频要求'));
+
+    const silentAssembled = assembleShotVideoPrompt({
+      staging: '{角色A}立于{老宅正厅}中央。',
+      beats: [
+        { timeRange: '0—4秒', framing: '中景固定', inFrameAction: '{角色A}缓缓抬头，木门轻响。' },
+        { timeRange: '4—8秒', framing: '特写缓慢推近', inFrameAction: '{角色A}瞳孔微缩，呼吸停滞。' },
+      ],
+      hasDialogue: false,
+    });
+    assert.ok(silentAssembled.startsWith('人物站位：{角色A}立于{老宅正厅}中央。'));
+    assert.ok(silentAssembled.includes('[机位1·0—4秒·中景固定]：{角色A}缓缓抬头，木门轻响。'));
+    assert.ok(silentAssembled.includes('音频要求：全片无对白、无人声说话，仅保留纯环境音与物理拟音。'));
+
+    const dialogueAssembled = assembleShotVideoPrompt({
+      staging: '人物站位：{角色A}与{角色B}分立桌前。',
+      beats: [
+        {
+          timeRange: '0—5秒',
+          framing: '中近景固定',
+          inFrameAction: '{角色B}微微抬眼看向画右。',
+          dialogue: '{角色B}用低沉沙哑声说道：“天黑前离开这里。”',
+        },
+      ],
+      hasDialogue: true,
+    });
+    assert.ok(!dialogueAssembled.includes('人物站位：人物站位：'));
+    assert.ok(dialogueAssembled.includes('{角色B}用低沉沙哑声说道：“天黑前离开这里。”'));
+    assert.ok(!dialogueAssembled.includes('全片无对白'));
   });
 });

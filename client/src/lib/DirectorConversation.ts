@@ -83,6 +83,7 @@ export interface ConversationMessage<TIntent = any> {
   taskOutputSummary?: string;
   taskError?: string;
   planSteps?: PlanStepRecord[];
+  planLifecycle?: 'running' | 'awaiting_checkpoint' | 'paused' | 'summarizing' | 'settled';
   metadata?: Record<string, any>;
   error?: string;
 }
@@ -153,6 +154,7 @@ export class DirectorConversationClient<TIntent = any> {
         taskOutputSummary: h.taskOutputSummary,
         taskError: h.taskError,
         planSteps: Array.isArray(h.planSteps) ? h.planSteps : undefined,
+        planLifecycle: h.planLifecycle,
         metadata: h.metadata,
       }));
     } catch (err) {

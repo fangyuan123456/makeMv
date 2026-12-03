@@ -40,39 +40,43 @@ export const premiseStep = createStep({
       model: LLMProvider.getModel(),
     });
 
+    const expectedActs = input.expectedActs || 3;
     const prompt = buildPremisePrompt({
       userPrompt: input.userPrompt.trim(),
       genre: input.genre?.trim(),
       tone: input.tone?.trim(),
-      expectedActs: input.expectedActs || 3,
+      expectedActs,
     });
 
-    let result: PremiseOutput;
-    try {
-      result = await generateStructured({
-        agent,
-        prompt,
-        schema: PremiseOutputSchema,
-        stage: 'planner-tool',
-        step: 'premise',
-        label: '剧本设定与大纲推演',
-        abortSignal,
-      });
-    } catch (err: any) {
-      if ((err as any)?.failureType !== 'llm_contract_error' || abortSignal?.aborted) {
-        throw err;
+    const maxContractRetries = 2;
+    let result: PremiseOutput | undefined;
+    let currentPrompt = prompt;
+    for (let attempt = 0; attempt <= maxContractRetries; attempt++) {
+      try {
+        result = await generateStructured({
+          agent,
+          prompt: currentPrompt,
+          schema: PremiseOutputSchema,
+          stage: 'planner-tool',
+          step: 'premise',
+          label: attempt === 0 ? '剧本设定与大纲推演' : `剧本设定与大纲推演（契约自愈重试 #${attempt}）`,
+          abortSignal,
+        });
+        break;
+      } catch (err: any) {
+        if (
+          (err as any)?.failureType !== 'llm_contract_error' ||
+          abortSignal?.aborted ||
+          attempt >= maxContractRetries
+        ) {
+          throw err;
+        }
+        // 仅针对结构化拓扑/Schema 约束失败做带精准错误反馈的自愈重试
+        const rawErrMsg = String(err?.message || err);
+        const errDetailIdx = rawErrMsg.indexOf('Error message:');
+        const conciseErr = (errDetailIdx >= 0 ? rawErrMsg.slice(errDetailIdx) : rawErrMsg).slice(0, 1200);
+        currentPrompt = `${prompt}\n\n【上一次输出未通过契约校验，请严格修正后重新完整输出】：\n${conciseErr}\n强制核对清单：\n1. 每幕最多只能挂【1 个】幕末互动节点（\`actNumber\` 严禁重复）；全剧 \`isBranching=true\` 节点最多【2 个】；\n2. 非最后一幕（\`actNumber < ${expectedActs}\`）：\`isBranching=false\` 单线互动须含 1~2 个 \`CONTINUE_MAINLINE\` 且严禁 \`ENDING\`；\`isBranching=true\` 命运分支须恰好 1 个 \`CONTINUE_MAINLINE\`，其余选项和 \`TIMEOUT\` 全为 \`ENDING\`；\n3. 最后一幕（第 ${expectedActs} 幕，\`actNumber === ${expectedActs}\`）：必须设为 \`isBranching=true\`，且**所有 outcomes（含主选项与 TIMEOUT）必须 100% 全部设为 \`targetType="ENDING"\`**（并填 \`endingTitle\` 与 \`endingType\`），**严禁出现任何 \`CONTINUE_MAINLINE\`**！多个终幕 \`storyFlags\` 请合并到这一唯一节点的多个结局选项中用 \`requireStateTag\` 解锁，切勿在同一幕拆出 2 个节点；\n4. \`storyFlags\` 1:1 闭环：每个声明的 key 必须在 \`obtainedInAct\` 幕写入 \`+<key>\` 且提供一条不写该标签的主线出口（如 \`TIMEOUT\`），并必须在 \`consumedInAct\` 幕被至少 1 个选项通过 \`requireStateTag: "+<key>"\` 引用。`;
       }
-      // 仅针对结构化拓扑/Schema 约束失败做 1 次带错误反馈的重试，避免模型偶发双 CONTINUE_MAINLINE 合流直接阻断流程
-      const retryPrompt = `${prompt}\n\n【上一次输出未通过契约校验，请严格修正后重新完整输出】：\n${String(err?.message || err).slice(0, 1200)}\n提醒：\n1. 全剧 isBranching=true 的命运分支节点最多只能有【2 个】，其余幕请设为 isBranching=false 的单线互动；\n2. 若某幕不是最后一幕，其互动节点（outcomes）只能有【恰好 1 个】targetType="CONTINUE_MAINLINE"，其余选项和 TIMEOUT 必须全部设为 targetType="ENDING" 并填写 endingTitle 与 endingType；若不想产生分支结局，请将该节点设为 isBranching=false 的单线互动。`;
-      result = await generateStructured({
-        agent,
-        prompt: retryPrompt,
-        schema: PremiseOutputSchema,
-        stage: 'planner-tool',
-        step: 'premise',
-        label: '剧本设定与大纲推演（契约自愈重试）',
-        abortSignal,
-      });
     }
 
     return result as PremiseOutput;

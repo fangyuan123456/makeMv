@@ -23,6 +23,7 @@ import {
   recordEntitySpecUpdated,
 } from '../project-store/freshness.js';
 import { triggerScreenplayReviewAsync } from '../tools/review/screenplay-review/index.js';
+import { concatClipVideos } from '../media/video-concat.js';
 import type { TaskRecord } from './types.js';
 import { taskStore } from './task-store.js';
 
@@ -526,6 +527,41 @@ export function syncTaskResultToProjectStore(task: TaskRecord): void {
         }
         if (shotId && effectiveVideoUrl) {
           recordShotVideoUpdated(projectId, shotId);
+
+          // 自动触发该分幕整幕成片合片（每跑完或重做任一片段均生成新时间戳版本，兼容撤回与单镜修改重剪）
+          const targetBoard = shots.find(
+            (item: any) =>
+              Array.isArray(item.shots) && item.shots.some((s: any) => s.shotId === shotId)
+          );
+          const targetClipId = targetBoard?.clipId || (task.input as any)?.clipId;
+          if (targetBoard && targetClipId) {
+            const orderedUrls = (targetBoard.shots || [])
+              .map((s: any) => s.videoUrl)
+              .filter((u: any): u is string => typeof u === 'string' && Boolean(u.trim()));
+            if (orderedUrls.length > 0) {
+              void concatClipVideos({ projectId, clipId: targetClipId, videoUrls: orderedUrls }).then(
+                (mergedUrl) => {
+                  if (!mergedUrl) return;
+                  const latestBoards =
+                    store.getArtifact<any[]>(projectId, 'storyboards') ||
+                    safeReadJsonSync(storyboardsPath) ||
+                    [];
+                  const boardToUpdate = latestBoards.find((b: any) => b.clipId === targetClipId);
+                  if (!boardToUpdate) return;
+                  boardToUpdate.mergedVideoUrl = mergedUrl;
+                  store.setArtifact(projectId, 'storyboards', latestBoards);
+                  atomicWriteJsonSync(storyboardsPath, latestBoards);
+                  const latestSpec = store.getArtifact<any>(projectId, 'film_spec');
+                  if (latestSpec) {
+                    latestSpec.clips = latestBoards;
+                    store.setArtifact(projectId, 'film_spec', latestSpec);
+                    atomicWriteJsonSync(path.join(projectDir, 'film_spec.json'), latestSpec);
+                  }
+                  console.log(`[AssetSync] 分幕 ${targetClipId} 整幕成片已自动合片: ${mergedUrl}`);
+                }
+              );
+            }
+          }
         }
         break;
       }

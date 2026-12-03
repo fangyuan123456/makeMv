@@ -7,6 +7,8 @@ export interface ProjectMetadata {
   projectId: string;
   title: string;
   genre?: string;
+  /** 项目级一等故事创意简报（落盘在 project.json，与执行范围及单轮提案解耦） */
+  storyBrief?: string;
   createdAt: string;
   updatedAt: string;
   currentStage: 'gdd_planning' | 'text_game_authoring' | 'film_compiling' | 'completed';

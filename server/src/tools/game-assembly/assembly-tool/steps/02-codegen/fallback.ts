@@ -20,6 +20,7 @@ export function ensureMinimalFallbackFiles(vfs: VirtualFS, bundle: StoryBundle):
       'js/main.js',
       `import { play } from '../runtime/player.js';
 import { loadStory, StoryEngine } from '../runtime/engine.js';
+import { mountInteraction } from '../runtime/interactions.js';
 
 async function bootstrap() {
   const app = document.getElementById('app');
@@ -33,9 +34,18 @@ async function bootstrap() {
     app.querySelector('#cont')?.addEventListener('click', () => playClip(engine.continueGame()));
   };
 
-  const renderEnding = (ed) => {
+  const showEndingCard = (ed) => {
     app.innerHTML = \`<section class="mv-screen"><div class="mv-card"><h2>\${ed?.title || '结局'}</h2><p>\${ed?.summary || ''}</p><button class="mv-btn primary" id="home">返回主页</button></div></section>\`;
     app.querySelector('#home')?.addEventListener('click', renderHome);
+  };
+
+  const renderEnding = (ed) => {
+    if (ed?.videoUrl) {
+      app.innerHTML = '<div class="mv-stage"><div class="player-container"></div></div>';
+      play(app.querySelector('.player-container'), ed, () => showEndingCard(ed));
+      return;
+    }
+    showEndingCard(ed);
   };
 
   const playClip = (clip) => {
@@ -51,14 +61,20 @@ async function bootstrap() {
       if (next.type === 'interaction') {
         const ov = app.querySelector('#overlay');
         ov.classList.add('active');
-        const opts = (next.interaction.outcomes || []).filter((o) => o.key !== 'TIMEOUT');
-        ov.innerHTML = \`<div class="mv-card"><p>\${next.interaction.prompt || '请抉择'}</p>\${opts.map((o) => \`<button class="mv-btn" data-k="\${o.key}">\${o.label || o.key}</button>\`).join('')}</div>\`;
-        ov.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => {
-          const r = engine.resolveOutcome(clip, next.interaction, b.getAttribute('data-k'));
-          if (r.type === 'clip') playClip(r.clip);
-          else if (r.type === 'ending') renderEnding(r.ending);
-          else renderHome();
-        }));
+        mountInteraction({
+          container: ov,
+          engine,
+          clip,
+          interaction: next.interaction,
+          onResolve: (outcomeKey) => {
+            ov.classList.remove('active');
+            const r = engine.resolveOutcome(clip, next.interaction, outcomeKey);
+            if (r.type === 'locked') return;
+            if (r.type === 'clip') playClip(r.clip);
+            else if (r.type === 'ending') renderEnding(r.ending);
+            else renderHome();
+          },
+        });
         return;
       }
       renderHome();

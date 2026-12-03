@@ -181,9 +181,16 @@ export function buildPlanPhasesPreview(
   const startIdx = startToolName ? stageIndexOfPhase(findStageByTool(startToolName).phaseId) : 0;
   const endIdx = stageIndexOfEndPhase(endPhase);
   if (endIdx <= startIdx) return undefined;
-  return PIPELINE_STAGES.slice(startIdx, endIdx + 1).map((stage) => ({
-    phaseId: stage.phaseId,
-    phaseTitle: stage.phaseTitle,
-    tools: stage.tools,
-  }));
+  return PIPELINE_STAGES.slice(startIdx, endIdx + 1).map((stage, offset) => {
+    let tools = stage.tools;
+    if (offset === 0 && startToolName) {
+      const toolIdx = stage.tools.findIndex((t) => t.tool === startToolName);
+      if (toolIdx > 0) tools = stage.tools.slice(toolIdx);
+    }
+    return {
+      phaseId: stage.phaseId,
+      phaseTitle: stage.phaseTitle,
+      tools,
+    };
+  });
 }

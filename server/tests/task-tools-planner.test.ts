@@ -303,6 +303,7 @@ async function testTwoBranchPointsAndNoMergeContract() {
         prompt: '中控水闸即将被异形生物撞破，立即决断！',
         timeoutSec: 6,
         sceneContext: '中控水闸即将被异形生物撞破',
+        idleLoopPrompt: '红光警报灯交替闪烁，水闸钢门微微震颤，海水从门缝不断渗出。',
         outcomes: [
           {
             key: 'A',
@@ -329,6 +330,7 @@ async function testTwoBranchPointsAndNoMergeContract() {
         prompt: '手动留守过载舱门让逃生舱安全脱离，还是强行双人共乘赌反应堆不爆炸？',
         timeoutSec: null,
         sceneContext: '主逃生舱前，能源核心超载倒计时 60 秒',
+        idleLoopPrompt: '逃生舱红灯急促闪烁，蒸汽从管道口持续喷涌，舱门把手微颤。',
         outcomes: [
           {
             key: 'A',

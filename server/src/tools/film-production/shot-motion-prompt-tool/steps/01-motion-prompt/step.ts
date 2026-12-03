@@ -13,8 +13,12 @@ import { getProjectStorySections } from '../../../../../project-store/story-sect
 import {
   ShotMotionPromptInputSchema,
   ShotMotionPromptOutputSchema,
+  ShotMotionPlanSchema,
+  ShotMotionContinuityPlanSchema,
+  assembleShotVideoPrompt,
+  extractLastCameraBeat,
   type ShotMotionPromptInput,
-  type ShotMotionPromptOutput,
+  type ShotMotionPlan,
 } from './schema.js';
 import { buildShotMotionPromptPrompt } from './prompt.js';
 
@@ -60,6 +64,28 @@ export const shotMotionPromptStep = createStep({
       ? allItems.filter((it: any) => shotItemIds.includes(it.id || it.itemId || it.name))
       : [];
 
+    const allLocations = Array.isArray(lookdevEntities.locations) ? lookdevEntities.locations : [];
+    const locNameOrId = currentShot.locationId || currentShot.location || currentClip.location || '';
+    const matchedLocation = allLocations.find(
+      (l: any) =>
+        (currentShot.locationId && (l.locationId === currentShot.locationId || l.id === currentShot.locationId)) ||
+        (locNameOrId && (l.name === locNameOrId || l.locationId === locNameOrId || l.id === locNameOrId))
+    );
+    const locationSpatialLayout = String(matchedLocation?.spatialLayout || '').trim() || undefined;
+
+    const envLock = currentClip.shootingScript?.environmentLock;
+    const formatEnvDirective = (d: any) => (typeof d === 'string' ? d : d?.instruction || d?.label || '');
+    const environmentLockSummary = envLock
+      ? [
+          envLock.timeOfDay ? `时段：${envLock.timeOfDay}` : '',
+          formatEnvDirective(envLock.weatherDirective) ? `天气：${formatEnvDirective(envLock.weatherDirective)}` : '',
+          formatEnvDirective(envLock.lightingDirective) ? `光影：${formatEnvDirective(envLock.lightingDirective)}` : '',
+          formatEnvDirective(envLock.colorTone) ? `影调：${formatEnvDirective(envLock.colorTone)}` : '',
+        ]
+          .filter(Boolean)
+          .join('；') || undefined
+      : undefined;
+
     const storySections = getProjectStorySections(input.projectId);
     const sectionMeta = storySections[input.clipId];
     const clipTitle = sectionMeta?.title || currentClip.title || input.clipId;
@@ -75,6 +101,7 @@ export const shotMotionPromptStep = createStep({
           !prevShot.locationId ||
           currentShot.locationId === prevShot.locationId)
     );
+    const hasContinuityRef = Boolean(isSameSceneAsPrev && currentShot.continuityMode !== 'detached');
 
     const promptText = buildShotMotionPromptPrompt({
       shot: {
@@ -96,7 +123,7 @@ export const shotMotionPromptStep = createStep({
             shotId: prevShot.shotId,
             title: prevShot.title || `片段 ${prevShot.shotId}`,
             sceneSubject: prevShot.sceneSubject || prevShot.description || '',
-            videoPrompt: prevShot.videoPrompt || '',
+            lastBeatSummary: extractLastCameraBeat(prevShot.videoPrompt),
             isSameScene: isSameSceneAsPrev,
           }
         : undefined,
@@ -106,27 +133,32 @@ export const shotMotionPromptStep = createStep({
       characters,
       items,
       storyOverview,
+      locationSpatialLayout: hasContinuityRef ? undefined : locationSpatialLayout,
+      environmentLockSummary,
     });
 
     const agent = new Agent({
       id: 'shot-motion-prompt-director',
       name: 'shot-motion-prompt-director',
-      instructions: '你是一名顶级电影导演兼摄影指导，擅长用「站位光影 + 时间戳多机位」编写高信噪比的 H3 Ref2V 视频提示词。',
+      instructions: hasContinuityRef
+        ? '你是一名顶级电影导演兼摄影指导，擅长在已有前序画面参考图的基础上，编写高信噪比的 H3 Ref2V 时间戳多机位动作与声音提示词。'
+        : '你是一名顶级电影导演兼摄影指导，擅长用「站位光影 + 时间戳多机位」编写高信噪比的 H3 Ref2V 视频提示词。',
       model: LLMProvider.getModel(),
     });
 
     const result = (await generateStructured({
       agent,
-      schema: ShotMotionPromptOutputSchema.omit({ projectId: true, clipId: true, shotId: true }),
+      schema: hasContinuityRef ? ShotMotionContinuityPlanSchema : ShotMotionPlanSchema,
       prompt: promptText,
       stage: 'film-tool',
       step: 'shot-motion-prompt-generate',
       label: `视频动态推演·${input.shotId}`,
       abortSignal,
-    })) as Partial<ShotMotionPromptOutput>;
+    })) as Partial<ShotMotionPlan>;
 
-    // 将推演产物写入当前镜头契约并持久化落盘
-    currentShot.videoPrompt = result.videoPrompt || currentShot.videoPrompt || currentShot.sceneSubject;
+    // 将结构化分槽方案确定性拼装为 videoPrompt 并持久化落盘
+    const assembledPrompt = assembleShotVideoPrompt(result);
+    currentShot.videoPrompt = assembledPrompt || currentShot.videoPrompt || currentShot.sceneSubject;
     if (result.motionDirective) currentShot.motionDirective = result.motionDirective;
     if (result.dynamicDirective) currentShot.dynamicDirective = result.dynamicDirective;
     if (result.focusDirective) currentShot.focusDirective = result.focusDirective;

@@ -22,4 +22,5 @@ export const RUNTIME_FILES: RuntimeFile[] = [
   { path: 'runtime/player.js', content: readRuntime('player.js') },
   { path: 'runtime/player.css', content: readRuntime('player.css') },
   { path: 'runtime/engine.js', content: readRuntime('engine.js') },
+  { path: 'runtime/interactions.js', content: readRuntime('interactions.js') },
 ];

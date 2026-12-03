@@ -68,6 +68,57 @@ function filterContradictoryReviewIssues<T extends { description?: string; fixIn
   });
 }
 
+/**
+ * 将唯一真源 screenplay.json 投影为审查员专用的结构化视图：
+ * - 可审查与可修改的仅限每幕与各终局的 narrativeText；
+ * - 互动钩子仅作为只读上下文提供（用于检查正文是否提前剧透或跨幕动能是否承接），严禁审查或建议改动拓扑。
+ */
+function buildStructuredScreenplayReviewInput(screenplayJson: any): string | null {
+  const clips: any[] = Array.isArray(screenplayJson?.clips) ? screenplayJson.clips : [];
+  if (clips.length === 0) return null;
+
+  const interactions: any[] = Array.isArray(screenplayJson?.interactions) ? screenplayJson.interactions : [];
+  const endings: any[] = Array.isArray(screenplayJson?.endings) ? screenplayJson.endings : [];
+
+  const structured = {
+    title: screenplayJson.title || screenplayJson.gameTitle || '',
+    clips: clips.map((clip, idx) => {
+      const interaction = interactions.find((it) => it.clipId === clip.id || it.afterClipId === clip.id);
+      return {
+        actNumber: idx + 1,
+        clipId: clip.id,
+        title: clip.title || `第 ${idx + 1} 幕`,
+        narrativeText: clip.narrativeText || '',
+        ...(interaction
+          ? {
+              readonlyInteractionContext: {
+                type: interaction.type,
+                prompt: interaction.prompt || interaction.title || '',
+                ...(interaction.targetItem ? { targetItem: interaction.targetItem } : {}),
+                ...(Array.isArray(interaction.options)
+                  ? {
+                      options: interaction.options.map((o: any) => ({
+                        label: o.label || o.text,
+                        outcome: o.targetEndingId ? `终局(${o.targetEndingId})` : '推进主线',
+                      })),
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      };
+    }),
+    endings: endings.map((e) => ({
+      endingId: e.id,
+      endingType: e.endingType || 'BE',
+      title: e.title || e.id,
+      narrativeText: e.narrativeText || e.summary || '',
+    })),
+  };
+
+  return JSON.stringify(structured, null, 2);
+}
+
 export async function runScreenplayReview(
   projectId: string,
   screenplayOverride?: string
@@ -100,9 +151,13 @@ export async function runScreenplayReview(
         model: LLMProvider.getModel(),
       });
 
+      const structuredInput = !screenplayOverride && screenplayJson
+        ? buildStructuredScreenplayReviewInput(screenplayJson)
+        : null;
+
       const report = await generateStructured({
         agent,
-        prompt: buildScreenplayReviewerUserPrompt(content),
+        prompt: buildScreenplayReviewerUserPrompt(structuredInput || content, Boolean(structuredInput)),
         schema: ScreenplayReviewReportSchema,
         stage: 'planner-review',
         step: 'screenplay-review',

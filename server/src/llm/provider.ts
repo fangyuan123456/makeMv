@@ -7,7 +7,7 @@
  * 采用透明代理模式 (Transparent Proxy)，确保无论何时切换 Mock/Real 模型，所有预实例化的 Agent 均能实时生效。
  */
 
-import type { LanguageModelV1 } from 'ai';
+import type { LanguageModelV2 } from '@ai-sdk/provider';
 import { createOpenAI } from '@ai-sdk/openai';
 import { MockLanguageModel } from './mock-model.js';
 import { healStructuredObjectText } from './compat/jsonHealing.js';
@@ -82,7 +82,7 @@ function instrumentedFetch() {
   };
 }
 
-function isMockModel(model: LanguageModelV1): boolean {
+function isMockModel(model: LanguageModelV2): boolean {
   return model instanceof MockLanguageModel || model.provider === 'mock-provider';
 }
 
@@ -103,7 +103,7 @@ function resolveCancelSignal(optionsAbortSignal?: AbortSignal): AbortSignal | un
  * 单次调用超时计时器。必须在拿到算力槽位之后才启动：
  * 否则 batch 池排队时长会被计进单次请求预算，多工序并发时会莫名超时。
  */
-function startCallTimeout(active: LanguageModelV1): {
+function startCallTimeout(active: LanguageModelV2): {
   timeoutSignal?: AbortSignal;
   cleanup: () => void;
 } {
@@ -123,9 +123,9 @@ function startCallTimeout(active: LanguageModelV1): {
 }
 
 function wrapStreamLifecycle(
-  res: Awaited<ReturnType<LanguageModelV1['doStream']>>,
+  res: Awaited<ReturnType<LanguageModelV2['doStream']>>,
   onFinish: () => void
-): Awaited<ReturnType<LanguageModelV1['doStream']>> {
+): Awaited<ReturnType<LanguageModelV2['doStream']>> {
   let finished = false;
   const finishOnce = () => {
     if (!finished) {
@@ -165,8 +165,8 @@ function wrapStreamLifecycle(
 }
 
 export class LLMProvider {
-  private static modelInstance: LanguageModelV1 | null = null;
-  private static proxyInstance: LanguageModelV1 | null = null;
+  private static modelInstance: LanguageModelV2 | null = null;
+  private static proxyInstance: LanguageModelV2 | null = null;
   private static batchPool: ConcurrencyPool = new ConcurrencyPool(config.llm.maxConcurrency);
 
   public static getBatchPool(): ConcurrencyPool {
@@ -176,7 +176,7 @@ export class LLMProvider {
   /**
    * 获取底层当前真实激活的模型实例
    */
-  public static getActiveModel(): LanguageModelV1 {
+  public static getActiveModel(): LanguageModelV2 {
     if (!this.modelInstance) {
       const isReal =
         (config.llm.provider === 'real' || config.llm.provider === 'openai') &&
@@ -186,7 +186,7 @@ export class LLMProvider {
           config.llm.baseURL || 'https://dashscope.aliyuncs.com/compatible-mode/v1'
         ).replace(/\/+$/, '');
         console.log(
-          `[LLMProvider] 挂载生产级商用模型 (LanguageModelV1): ${config.llm.model} (${baseURL}) | 思考链: ${config.llm.enableThinking ? '开' : '关'}`
+          `[LLMProvider] 挂载生产级商用模型 (LanguageModelV2): ${config.llm.model} (${baseURL}) | 思考链: ${config.llm.enableThinking ? '开' : '关'}`
         );
         const openai = createOpenAI({
           baseURL,
@@ -196,9 +196,10 @@ export class LLMProvider {
             ? { fetch: withThinkingDisabled() }
             : {}),
         });
-        this.modelInstance = openai(
+        // 使用 chat() 走标准 /chat/completions，兼容 DashScope / DeepSeek / 硅基流动等 OpenAI 兼容网关
+        this.modelInstance = openai.chat(
           config.llm.model || 'qwen-plus'
-        ) as unknown as LanguageModelV1;
+        ) as unknown as LanguageModelV2;
       } else {
         console.log(`[LLMProvider] 挂载离线确定性驱动 (MockLanguageModel)`);
         this.modelInstance = new MockLanguageModel();
@@ -208,11 +209,11 @@ export class LLMProvider {
   }
 
   /**
-   * 获取 Mastra 原生 Agent 所需的标准 LanguageModelV1 实例 (动态透明代理)
+   * 获取 Mastra 原生 Agent 所需的标准 LanguageModelV2 实例 (动态透明代理)
    */
-  public static getModel(): LanguageModelV1 {
+  public static getModel(): LanguageModelV2 {
     if (!this.proxyInstance) {
-      this.proxyInstance = new Proxy({} as LanguageModelV1, {
+      this.proxyInstance = new Proxy({} as LanguageModelV2, {
         get(_target, prop) {
           const active = LLMProvider.getActiveModel();
           // 商业网关统一以 json_object 模式生成结构化对象，避免 OpenAI tool_choice 在 DeepSeek 等模型上陷入复读死锁
@@ -239,7 +240,33 @@ export class LLMProvider {
                 const timeout = startCallTimeout(active);
                 stopTimeout = timeout.cleanup;
                 const abortSignal = combineAbortSignals(cancelSignal, timeout.timeoutSignal);
-                const nextOptions = abortSignal ? { ...options, abortSignal } : options;
+                const needsJsonFallback =
+                  !isMockModel(active) &&
+                  options?.responseFormat?.type === 'json' &&
+                  Boolean(options?.responseFormat?.schema);
+                let nextPrompt = options?.prompt;
+                if (needsJsonFallback && Array.isArray(options?.prompt)) {
+                  const schemaInstruction = `JSON schema:\n${JSON.stringify(options.responseFormat.schema)}\nYou MUST answer with a single valid JSON object that strictly matches the JSON schema above (exact field names and types).`;
+                  const first = options.prompt[0];
+                  if (first?.role === 'system' && typeof first.content === 'string') {
+                    nextPrompt = [
+                      { ...first, content: `${first.content}\n\n${schemaInstruction}` },
+                      ...options.prompt.slice(1),
+                    ];
+                  } else {
+                    nextPrompt = [
+                      { role: 'system', content: schemaInstruction },
+                      ...options.prompt,
+                    ];
+                  }
+                }
+                const nextOptions = {
+                  ...options,
+                  ...(needsJsonFallback
+                    ? { responseFormat: { type: 'json' as const }, prompt: nextPrompt }
+                    : {}),
+                  ...(abortSignal ? { abortSignal } : {}),
+                };
                 const result = await active.doGenerate(nextOptions);
                 // 结构化对象生成：模型写入的 null 可选字段在进入 AI SDK 的 Zod 校验前归一化
                 return healStructuredObjectText(result, nextOptions);
@@ -308,7 +335,7 @@ export class LLMProvider {
   /**
    * 允许在自动化测试用例中一键切换驱动
    */
-  public static setMockModel(mock: LanguageModelV1): void {
+  public static setMockModel(mock: LanguageModelV2): void {
     this.modelInstance = mock;
   }
 

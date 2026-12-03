@@ -101,7 +101,7 @@ export abstract class BaseTaskTool<TInput, TOutput> extends EventEmitter {
   public toMastraTool() {
     return tool({
       description: this.description,
-      parameters: this.inputSchema || (z.record(z.any()) as any),
+      inputSchema: this.inputSchema || (z.record(z.any()) as any),
     });
   }
 

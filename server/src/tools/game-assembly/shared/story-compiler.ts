@@ -45,19 +45,6 @@ export interface CompileStoryInput {
   startNodeId?: string;
 }
 
-const DEFAULT_STATE_LABELS: Record<string, string> = {
-  hp: '生命值',
-  health: '生命值',
-  sanity: '理智值',
-  clue: '线索数',
-  clues: '线索数',
-  trust: '信任度',
-  courage: '勇气值',
-  suspicion: '怀疑度',
-  evidence: '关键物证',
-  key: '钥匙',
-};
-
 export function generateIndexHtml(title: string): string {
   const safeTitle = String(title || '互动影游').replace(/[<>]/g, '');
   return `<!DOCTYPE html>
@@ -82,26 +69,41 @@ function buildStateSchema(
   initialState: Record<string, unknown>
 ): StoryBundle['stateSchema'] {
   const schema: StoryBundle['stateSchema'] = {};
-  const prdSchema = prd?.stateSchema || {};
-  for (const [key, def] of Object.entries(prdSchema)) {
-    const d = def as any;
+  const prdSchema = Array.isArray(prd?.stateSchema) ? prd.stateSchema : [];
+
+  for (const field of prdSchema) {
+    const key = String(field?.key || '').replace(/^[+!-]/, '').trim();
+    if (!key) continue;
     schema[key] = {
-      label: d?.label || DEFAULT_STATE_LABELS[key.toLowerCase()] || key,
-      type: d?.type || (typeof initialState[key] === 'boolean' ? 'flag' : 'number'),
-      ...(typeof d?.max === 'number' ? { max: d.max } : {}),
-      visibleInHud: d?.visibleInHud !== false,
+      label: field.label || key,
+      type: typeof (field.initialValue ?? initialState[key]) === 'boolean' ? 'flag' : 'number',
+      ...(typeof field.max === 'number' ? { max: field.max } : {}),
+      visibleInHud: field.showInHud !== false,
     };
   }
+
   for (const [key, val] of Object.entries(initialState)) {
     if (!schema[key]) {
       schema[key] = {
-        label: DEFAULT_STATE_LABELS[key.toLowerCase()] || key,
+        label: key,
         type: typeof val === 'boolean' ? 'flag' : 'number',
         visibleInHud: true,
       };
     }
   }
   return schema;
+}
+
+function buildStateChangeFromTag(stateTag?: string): { add: Record<string, number> } | undefined {
+  if (!stateTag?.trim()) return undefined;
+  const tagKeys = stateTag
+    .split(/[+,，\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (tagKeys.length === 0) return undefined;
+  const add: Record<string, number> = {};
+  for (const k of tagKeys) add[k] = 1;
+  return { add };
 }
 
 export function compileStoryBundle(
@@ -112,37 +114,49 @@ export function compileStoryBundle(
     input.prd || store.getArtifact(input.projectId, 'prd') || (resolveProjectStorySource(input.projectId) as any);
   const prdAny = (effectivePrd || {}) as any;
 
-  const title = input.title || prdAny.gameTitle || '未命名互动影游';
-  const subtitle = prdAny.subtitle || prdAny.genre || '互动电影体验';
+  const title = input.title || prdAny.gameTitle || prdAny.title || '未命名互动影游';
+  const subtitle = prdAny.genre || '互动电影体验';
   const logline =
     prdAny.logline ||
-    prdAny.premise ||
+    prdAny.premiseAndPerspective ||
     '每一个选择都将改写命运轨迹，请谨慎做出你的决定。';
-  const startClipId =
-    input.startNodeId ||
-    input.script?.startSceneId ||
-    prdAny.startNodeId ||
-    'S1';
-  const initialState =
-    input.script?.initialState || prdAny.initialState || {};
+  const startClipId = input.startNodeId || prdAny.startNodeId || prdAny.clips?.[0]?.id || 'c1';
+  const initialState = input.script?.initialState || prdAny.initialState || {};
 
   const uiTheme = {
-    genreMood: prdAny.uiTheme?.genreMood || '电影级悬疑沉浸',
-    hudStyle: prdAny.uiTheme?.hudStyle || 'minimal-cinematic',
+    genreMood: prdAny.uiTheme?.vibeKeywords || '电影级悬疑沉浸',
+    hudStyle: 'minimal-cinematic',
     palette: {
-      primary: prdAny.uiTheme?.palette?.primary || '#e6eef8',
-      accent: prdAny.uiTheme?.palette?.accent || '#f59e0b',
-      surface: prdAny.uiTheme?.palette?.surface || 'rgba(12, 16, 24, 0.86)',
-      danger: prdAny.uiTheme?.palette?.danger || '#ef4444',
+      primary: prdAny.uiTheme?.primaryColor || '#e6eef8',
+      accent: prdAny.uiTheme?.accentColor || '#f59e0b',
+      surface: prdAny.uiTheme?.bgColor || 'rgba(12, 16, 24, 0.86)',
+      danger: '#ef4444',
     },
   };
 
   const filmSpec: any = store.getArtifact(input.projectId, 'film_spec');
-  const lookdevEntities: any = store.getArtifact(
-    input.projectId,
-    'lookdev_entities'
-  );
+  const storyboards: any[] = Array.isArray(store.getArtifact(input.projectId, 'storyboards'))
+    ? (store.getArtifact(input.projectId, 'storyboards') as any[])
+    : Array.isArray(filmSpec?.clips)
+      ? filmSpec.clips
+      : [];
+  const lookdevEntities: any = store.getArtifact(input.projectId, 'lookdev_entities');
   const storyData: any = store.getArtifact(input.projectId, 'story');
+
+  const resolveRenderedMedia = (nodeId: string): { videoUrl?: string; background?: string } => {
+    const board = storyboards.find((b: any) => b?.clipId === nodeId || b?.id === nodeId);
+    const shots: any[] = Array.isArray(board?.shots) ? board.shots : [];
+    const firstVideoShot = shots.find((s: any) => typeof s?.videoUrl === 'string' && s.videoUrl.trim());
+    const firstImgShot = shots.find(
+      (s: any) =>
+        (typeof s?.imageUrl === 'string' && s.imageUrl.trim()) ||
+        (typeof s?.keyframeUrl === 'string' && s.keyframeUrl.trim())
+    );
+    return {
+      videoUrl: board?.mergedVideoUrl || firstVideoShot?.videoUrl || undefined,
+      background: firstImgShot?.imageUrl || firstImgShot?.keyframeUrl || undefined,
+    };
+  };
 
   const itemImgByName = new Map<string, string>();
   for (const item of lookdevEntities?.items || []) {
@@ -151,154 +165,116 @@ export function compileStoryBundle(
   }
 
   const endings: any[] = Array.isArray(prdAny.endings)
-    ? prdAny.endings.map((ed: any) => ({
-        id: ed.id,
-        endingType: ed.endingType || ed.type || 'NEUTRAL',
-        title: ed.title || '结局',
-        summary: ed.summary || ed.verdict || '',
-        rewindTargetClipId: ed.rewindTargetClipId || null,
-      }))
+    ? prdAny.endings.map((ed: any) => {
+        const rendered = resolveRenderedMedia(ed.id);
+        return {
+          id: ed.id,
+          endingType: ed.endingType || 'BE',
+          title: ed.title || '专有终局',
+          summary: ed.summary || '',
+          ...(ed.narrativeText ? { narrativeText: ed.narrativeText } : {}),
+          ...(rendered.videoUrl ? { videoUrl: rendered.videoUrl } : {}),
+          ...(rendered.background ? { background: rendered.background } : {}),
+          rewindTargetClipId: ed.rewindTargetClipId || startClipId,
+        };
+      })
     : [];
 
-  const endingMap = new Map<string, any>();
-  for (const ed of endings) {
-    endingMap.set(ed.id, {
-      id: ed.id,
-      endingType: ed.endingType,
-      type: ed.endingType,
-      title: ed.title,
-      summary: ed.summary,
-      verdict: ed.summary,
-      rewindTargetClipId: ed.rewindTargetClipId,
-      rewindTo: ed.rewindTargetClipId,
-    });
-  }
-
+  const endingMap = new Map<string, any>(endings.map((ed) => [ed.id, ed]));
   const wiring: any[] = Array.isArray(prdAny.wiring) ? prdAny.wiring : [];
-  let clips: any[] = [];
+  const interactionMap = new Map<string, any>(
+    (prdAny.interactions || []).map((inter: any) => [inter.id, inter])
+  );
+  const providedById = new Map<string, any>(
+    (input.scenes || []).filter((s: any) => s?.sceneId || s?.id).map((s: any) => [s.sceneId || s.id, s])
+  );
 
-  const providedScenes: any[] =
-    input.scenes && input.scenes.length
-      ? input.scenes
-      : input.script?.scenes || [];
+  const clips: any[] = (prdAny.clips || []).map((c: any) => {
+    const clipId = c.id;
+    const rendered = resolveRenderedMedia(clipId);
+    const storySection = storyData?.[clipId];
+    const provided = providedById.get(clipId);
 
-  if (providedScenes.length > 0 && !prdAny.clips?.length) {
-    clips = providedScenes.map((s: any) => ({
-      id: s.sceneId || s.id,
-      sceneId: s.sceneId || s.id,
-      title: s.title || s.sceneId || '未命名幕',
-      text: s.text || s.narrativeText || '',
-      background: s.background || s.backgroundImageUrl || '',
-      videoUrl: s.videoUrl || undefined,
-      interaction: s.interaction || undefined,
-      next: s.next || undefined,
-      ending: s.ending || undefined,
-    }));
-  } else if (prdAny.clips?.length) {
-    const interactionMap = new Map<string, any>();
-    for (const inter of prdAny.interactions || []) {
-      interactionMap.set(inter.id, inter);
-    }
-    const providedById = new Map<string, any>();
-    for (const s of providedScenes) {
-      const sid = s.sceneId || s.id;
-      if (sid) providedById.set(sid, s);
-    }
+    const clipOutEdge = wiring.find((w: any) => w.from === clipId);
+    let nextClipId: string | null = provided?.next || null;
+    let attachedInteraction: any = provided?.interaction || null;
+    let attachedEnding: any = provided?.ending || null;
 
-    clips = prdAny.clips.map((c: any) => {
-      const clipId = c.id || c.clipId;
-      const filmAct = (filmSpec?.acts || []).find(
-        (a: any) => a.clipId === clipId
-      );
-      const storySection = storyData?.[clipId];
-      const provided = providedById.get(clipId);
-
-      const clipOutEdge = wiring.find((w: any) => w.from === clipId);
-      let nextClipId: string | null = provided?.next || null;
-      let attachedInteraction: any = provided?.interaction || null;
-      let attachedEnding: any = provided?.ending || c.ending || null;
-
-      if (clipOutEdge) {
-        if (interactionMap.has(clipOutEdge.to)) {
-          const inter = interactionMap.get(clipOutEdge.to);
-          const interEdges = wiring.filter((w: any) => w.from === inter.id);
-          const mappedOutcomes = (inter.outcomes || []).map((o: any) => {
-            const edge = interEdges.find((w: any) => w.onOutcome === o.key);
-            const targetId = edge?.to;
-            const targetEnding = targetId ? endingMap.get(targetId) : undefined;
-            return {
-              key: o.key,
-              label: o.label,
-              ...(targetEnding
-                ? { ending: targetEnding, endingId: targetEnding.id }
-                : targetId
-                  ? { to: targetId }
-                  : {}),
-              ...(o.stateChange ? { stateChange: o.stateChange } : {}),
-              ...(o.feedback ? { feedback: o.feedback } : {}),
-            };
-          });
-
-          const hydratedConfig = inter.config
-            ? {
-                ...inter.config,
-                targets: Array.isArray(inter.config.targets)
-                  ? inter.config.targets.map((t: any) => ({
-                      ...t,
-                      imageUrl:
-                        t.imageUrl ||
-                        itemImgByName.get(String(t.name || '').trim()),
-                    }))
-                  : undefined,
-                decoys: Array.isArray(inter.config.decoys)
-                  ? inter.config.decoys.map((d: any) => ({
-                      ...d,
-                      imageUrl:
-                        d.imageUrl ||
-                        itemImgByName.get(String(d.name || '').trim()),
-                    }))
-                  : undefined,
-              }
-            : undefined;
-
-          attachedInteraction = {
-            id: inter.id,
-            kind: inter.kind,
-            isBranching: inter.isBranching,
-            prompt: inter.prompt,
-            timeoutSec: inter.timeoutSec ?? null,
-            ...(hydratedConfig ? { config: hydratedConfig } : {}),
-            outcomes: mappedOutcomes,
+    if (clipOutEdge) {
+      if (interactionMap.has(clipOutEdge.to)) {
+        const inter = interactionMap.get(clipOutEdge.to);
+        const interEdges = wiring.filter((w: any) => w.from === inter.id);
+        const mappedOutcomes = (inter.outcomes || []).map((o: any) => {
+          const edge = interEdges.find((w: any) => w.onOutcome === o.key);
+          const targetId = edge?.to;
+          const targetEnding = targetId ? endingMap.get(targetId) : undefined;
+          const effectiveStateChange = o.stateChange || buildStateChangeFromTag(o.stateTag);
+          const requireStateTag =
+            (typeof o.requireStateTag === 'string' && o.requireStateTag.trim()) ||
+            (typeof edge?.condition === 'string' && edge.condition.trim()) ||
+            undefined;
+          return {
+            key: o.key,
+            label: o.label,
+            ...(targetEnding
+              ? { ending: targetEnding, endingId: targetEnding.id }
+              : targetId
+                ? { to: targetId }
+                : {}),
+            ...(effectiveStateChange ? { stateChange: effectiveStateChange } : {}),
+            ...(requireStateTag ? { requireStateTag } : {}),
+            ...(o.feedback ? { feedback: o.feedback } : {}),
           };
-        } else if (endingMap.has(clipOutEdge.to)) {
-          attachedEnding = endingMap.get(clipOutEdge.to);
-        } else {
-          nextClipId = clipOutEdge.to;
-        }
-      }
+        });
 
-      return {
-        id: clipId,
-        sceneId: clipId,
-        title: c.title || provided?.title || clipId,
-        text:
-          storySection?.narrativeText ||
-          provided?.text ||
-          c.narrativeText ||
-          c.title ||
-          '',
-        background:
-          filmAct?.firstFrameUrl ||
-          provided?.background ||
-          c.backgroundImageUrl ||
-          '',
-        videoUrl: filmAct?.videoUrl || provided?.videoUrl || undefined,
-        ...(attachedInteraction ? { interaction: attachedInteraction } : {}),
-        ...(nextClipId ? { next: nextClipId } : {}),
-        ...(attachedEnding ? { ending: attachedEnding } : {}),
-      };
-    });
-  }
+        const hydratedConfig = inter.config
+          ? {
+              ...inter.config,
+              targets: Array.isArray(inter.config.targets)
+                ? inter.config.targets.map((t: any) => ({
+                    ...t,
+                    imageUrl: t.imageUrl || itemImgByName.get(String(t.name || '').trim()),
+                  }))
+                : undefined,
+              decoys: Array.isArray(inter.config.decoys)
+                ? inter.config.decoys.map((d: any) => ({
+                    ...d,
+                    imageUrl: d.imageUrl || itemImgByName.get(String(d.name || '').trim()),
+                  }))
+                : undefined,
+            }
+          : undefined;
+
+        attachedInteraction = {
+          id: inter.id,
+          kind: inter.kind,
+          isBranching: inter.isBranching,
+          prompt: inter.prompt,
+          timeoutSec: inter.timeoutSec ?? null,
+          ...(inter.idleLoopPrompt ? { idleLoopPrompt: inter.idleLoopPrompt } : {}),
+          ...(hydratedConfig ? { config: hydratedConfig } : {}),
+          outcomes: mappedOutcomes,
+        };
+      } else if (endingMap.has(clipOutEdge.to)) {
+        attachedEnding = endingMap.get(clipOutEdge.to);
+      } else {
+        nextClipId = clipOutEdge.to;
+      }
+    }
+
+    return {
+      id: clipId,
+      title: c.title || provided?.title || clipId,
+      text: storySection?.narrativeText || provided?.text || c.narrativeText || c.title || '',
+      background: rendered.background || provided?.background || '',
+      ...(rendered.videoUrl || provided?.videoUrl
+        ? { videoUrl: rendered.videoUrl || provided?.videoUrl }
+        : {}),
+      ...(attachedInteraction ? { interaction: attachedInteraction } : {}),
+      ...(nextClipId ? { next: nextClipId } : {}),
+      ...(attachedEnding ? { ending: attachedEnding } : {}),
+    };
+  });
 
   return {
     projectId: input.projectId,
@@ -322,7 +298,7 @@ export async function executeCompileStoryOnly(input: {
   const store = ProjectStore.getInstance();
   const projectDir = store.getProjectDir(input.projectId);
   const gameAssemblyDir = path.resolve(projectDir, 'game-assembly');
-  const bundle = compileStoryBundle({ projectId: input.projectId, title: input.title, scenes: [] }, store);
+  const bundle = compileStoryBundle({ projectId: input.projectId, title: input.title }, store);
 
   fs.mkdirSync(gameAssemblyDir, { recursive: true });
   const writtenFiles: string[] = [];

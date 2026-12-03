@@ -179,8 +179,21 @@ export class MediaDownloader {
           }
 
           const nodeReadable = Readable.fromWeb(response.body as any);
-          const fileStream = fs.createWriteStream(destinationPath);
-          await pipeline(nodeReadable, fileStream, { signal: controller.signal });
+          const tempPath = `${destinationPath}.tmp_${Date.now()}`;
+          const fileStream = fs.createWriteStream(tempPath);
+          try {
+            await pipeline(nodeReadable, fileStream, { signal: controller.signal });
+            if (fs.existsSync(tempPath) && fs.statSync(tempPath).size > 0) {
+              fs.renameSync(tempPath, destinationPath);
+            } else {
+              throw new Error('下载文件为空或写入失败');
+            }
+          } catch (writeErr) {
+            if (fs.existsSync(tempPath)) {
+              try { fs.unlinkSync(tempPath); } catch {}
+            }
+            throw writeErr;
+          }
         } finally {
           clearTimeout(timeout);
         }
@@ -189,11 +202,6 @@ export class MediaDownloader {
         if (fs.existsSync(destinationPath) && fs.statSync(destinationPath).size > 0) {
           return MediaResolver.toMediaUrl(projectId, safeSubfolder, filename);
         } else {
-          if (fs.existsSync(destinationPath)) {
-            try {
-              fs.unlinkSync(destinationPath);
-            } catch {}
-          }
           throw new Error('下载文件为空或写入失败');
         }
       } catch (err: any) {

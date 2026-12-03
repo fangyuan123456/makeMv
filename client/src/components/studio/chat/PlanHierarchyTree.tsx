@@ -423,10 +423,10 @@ export const PlanHierarchyTree: React.FC<PlanHierarchyTreeProps> = ({
                       {completedCount}/{steps.length}
                     </span>
                   ) : (
-                    <span className="text-slate-400">{phase.tools.length} 工序 · 待确定</span>
+                    <span className="text-slate-400">待展开</span>
                   )
                 ) : (
-                  <span className="text-slate-400">{phase.tools.length} 工序</span>
+                  <span className="text-slate-400">待执行</span>
                 )}
                 {allDone && phaseDurationMs > 0 && (
                   <span className="font-mono text-slate-400">{(phaseDurationMs / 1000).toFixed(1)}s</span>

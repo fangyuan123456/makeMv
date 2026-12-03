@@ -41,6 +41,7 @@ import {
   composeFullDirectorPrompt,
 } from './prompt-builder.js';
 import { AgentSessionStore } from './session/session-store.js';
+import { captureTurnSnapshot } from './session/snapshot.js';
 import { registerSummaryDelegate } from './session/summary-runner.js';
 import { registerCheckpointDelegate } from './plan/checkpoint-runner.js';
 import { applyIntent } from './plan/apply-intent.js';
@@ -117,10 +118,6 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     return explicitClipId || (this.clipId?.trim() || undefined);
   }
 
-  private getWorkingHistory(): ConversationMessage<TIntent>[] {
-    return this.getMessages();
-  }
-
   public appendMessage(
     record: Partial<ConversationMessage<TIntent>> & { role: 'user' | 'assistant' | 'system'; content: string },
     resolveProposals?: boolean
@@ -158,10 +155,13 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
       pendingProposalId: pendingAtStart?.id || null,
       pendingProposalSnapshot: pendingAtStart ? JSON.stringify(pendingAtStart.proposal) : null,
     };
-    const resolveTurnIntent = (args: any) => this.resolveDirectorIntent(args, turn);
+    const resolveTurnIntent = (args: any) => this.resolveDirectorIntent(args, turn, effectiveClipId);
 
     if (!isSystemTrigger && !options.skipUserMessagePersist) {
+      const userMessageId = `msg_user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      captureTurnSnapshot(this.projectId, userMessageId);
       this.appendMessage({
+        id: userMessageId,
         role: 'user',
         content: message,
         ...focusTagFields,
@@ -177,6 +177,7 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
         isSystemTrigger: Boolean(isSystemTrigger),
         effectiveClipId,
         pendingAtStart,
+        historyMessages: allMessagesAtStart,
         abortSignal,
       });
 
@@ -212,18 +213,26 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
         ...(effectiveClipId ? { clipId: effectiveClipId } : {}),
       };
 
-      this.persistStreamOutcome(parsed, {
-        targetMessageId: options.targetMessageId,
-        focusTagFields,
-        pendingProposalId: turn.pendingProposalId,
-      });
+      if (!abortSignal?.aborted && !options.skipOutcomePersist) {
+        this.persistStreamOutcome(parsed, {
+          targetMessageId: options.targetMessageId,
+          focusTagFields,
+          pendingProposalId: turn.pendingProposalId,
+        });
+      }
 
       return parsed;
     } catch (err: any) {
       const baseErr = err instanceof Error ? err : new Error(String(err));
+      const isAborted = Boolean(abortSignal?.aborted) || baseErr.name === 'AbortError';
+      if (isAborted) {
+        const abortErr = baseErr.name === 'AbortError'
+          ? baseErr
+          : Object.assign(new Error(baseErr.message || '流式推演已中止'), { name: 'AbortError' });
+        throw abortErr;
+      }
       const finalErr =
         isSystemTrigger &&
-        !abortSignal?.aborted &&
         !baseErr.message.includes('任务执行结果未改变')
           ? new Error(`复盘或后续提案生成失败，已记录的任务执行结果未改变：${baseErr.message}`)
           : baseErr;
@@ -242,14 +251,14 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
   }
 
   private async prepareTurnExecution(params: PrepareTurnParams<TIntent>): Promise<PrepareTurnResult> {
+    const clipOverride = params.effectiveClipId;
     const host: TurnPrepHost<TIntent> = {
       projectId: this.projectId,
       sessionId: this.sessionId,
-      buildFullSystemPrompt: () => this.buildFullSystemPrompt(),
-      resolveFocusImages: (focus, ctx) => this.resolveFocusImages(focus, ctx),
-      resolveFocusDetails: (focus) => this.resolveFocusDetails(focus),
-      getWorkingHistory: () => this.getWorkingHistory(),
-      buildDefaultTools: (isSystemTrigger, hasPending) => this.buildDefaultTools(isSystemTrigger, hasPending),
+      buildFullSystemPrompt: () => this.buildFullSystemPrompt(clipOverride),
+      resolveFocusImages: (focus, ctx) => this.resolveFocusImages(focus, ctx, clipOverride),
+      resolveFocusDetails: (focus) => this.resolveFocusDetails(focus, clipOverride),
+      buildDefaultTools: (isSystemTrigger, hasPending) => this.buildDefaultTools(isSystemTrigger, hasPending, clipOverride),
     };
     return runPrepareTurnExecution({ ...params, host });
   }
@@ -258,7 +267,12 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     params: ConsumeStreamParams<TIntent>
   ): Promise<StreamOutcome<TIntent>> {
     const repairInvalidIntentCall = (ctx: StreamRepairContext) => this.repairInvalidIntentCall(ctx);
-    return runConsumeStream<TIntent>({ ...params, sessionId: this.sessionId, repairInvalidIntentCall });
+    return runConsumeStream<TIntent>({
+      ...params,
+      projectId: this.projectId,
+      sessionId: this.sessionId,
+      repairInvalidIntentCall,
+    });
   }
 
   private finalizeStreamSpeech(params: FinalizeSpeechParams<TIntent>): string {
@@ -277,13 +291,13 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     runPersistOutcome(parsed, opts, store);
   }
 
-  public async buildFullSystemPrompt(): Promise<string> {
-    const basePrompt = await this.assembleSystemPrompt();
+  public async buildFullSystemPrompt(explicitClipId?: string): Promise<string> {
+    const basePrompt = await this.assembleSystemPrompt(explicitClipId);
     return composeFullDirectorPrompt({
       basePrompt,
       sessionStateSection: this.renderSessionStateSection(),
       projectId: this.projectId,
-      specs: this.getIntentToolSpecs(),
+      specs: this.getIntentToolSpecs(explicitClipId),
     });
   }
 
@@ -293,11 +307,12 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
    */
   protected resolveFocusImages(
     focus: AgentFocusContext,
-    ctx?: { hasAttachments?: boolean }
+    ctx?: { hasAttachments?: boolean },
+    explicitClipId?: string
   ): VisionImageRef[] | Promise<VisionImageRef[]> {
     const kind = focus.target?.kind;
     if (kind === 'shot' || /分镜|镜头|storyboard/i.test(focus.location || '')) {
-      return resolveStoryboardFocusImages(this.projectId, this.resolveEffectiveClipId(), focus);
+      return resolveStoryboardFocusImages(this.projectId, this.resolveEffectiveClipId(explicitClipId), focus);
     }
     const activeTab = focus.meta?.activeTab;
     if (
@@ -358,44 +373,50 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
    * 将大模型触发的 emit_director_intent 意图识别调用解析为规范的 SessionActionIntent。
    * turn 级门禁委托 intent/gate，客观校验委托 DirectorIntentResolver。
    */
-  protected resolveDirectorIntent(args: any, turn?: TurnIntentContext): any {
+  protected resolveDirectorIntent(args: any, turn?: TurnIntentContext, explicitClipId?: string): any {
+    const effectiveClip = explicitClipId || this.clipId;
     return gateTurnIntent<TIntent>(args, turn, {
       projectId: this.projectId,
       sessionId: this.sessionId,
-      clipId: this.clipId,
+      clipId: effectiveClip,
       getMessages: () => this.getMessages(),
-      getIntentToolSpecs: () => this.getIntentToolSpecs(),
+      getIntentToolSpecs: () => this.getIntentToolSpecs(effectiveClip),
       updateMessage: (id, patch) => this.updateMessage(id, patch),
     });
   }
 
-  private resolveEffectiveClipId(): string {
-    return lookupEffectiveClipId(this.projectId, this.clipId);
+  private resolveEffectiveClipId(explicitClipId?: string): string {
+    return lookupEffectiveClipId(this.projectId, explicitClipId || this.clipId);
   }
 
-  protected getIntentToolSpecs(): SubmittableToolSpec[] {
-    return collectIntentToolSpecs({ resolveEffectiveClipId: () => this.resolveEffectiveClipId() });
+  protected getIntentToolSpecs(explicitClipId?: string): SubmittableToolSpec[] {
+    return collectIntentToolSpecs({
+      projectId: this.projectId,
+      resolveEffectiveClipId: () => this.resolveEffectiveClipId(explicitClipId),
+    });
   }
 
   protected buildDefaultTools(
     isSystemTrigger = false,
-    hasPendingProposal = this.hasPendingProposal()
+    hasPendingProposal = this.hasPendingProposal(),
+    explicitClipId?: string
   ): Record<string, any> | undefined {
+    const effectiveClip = explicitClipId || this.clipId;
     const host: ToolsHost<TIntent> = {
       projectId: this.projectId,
-      clipId: this.clipId,
+      clipId: effectiveClip,
       getMessages: () => this.getMessages(),
-      resolveEffectiveClipId: () => this.resolveEffectiveClipId(),
-      getIntentToolSpecs: () => this.getIntentToolSpecs(),
+      resolveEffectiveClipId: () => this.resolveEffectiveClipId(effectiveClip),
+      getIntentToolSpecs: () => this.getIntentToolSpecs(effectiveClip),
     };
     return assembleDefaultTools(host, isSystemTrigger, hasPendingProposal);
   }
 
-  protected assembleSystemPrompt(): string {
-    return assembleDirectorBasePrompt(this.projectId, this.resolveEffectiveClipId());
+  protected assembleSystemPrompt(explicitClipId?: string): string {
+    return assembleDirectorBasePrompt(this.projectId, this.resolveEffectiveClipId(explicitClipId));
   }
 
-  protected resolveFocusDetails(focus: AgentFocusContext): string[] {
+  protected resolveFocusDetails(focus: AgentFocusContext, explicitClipId?: string): string[] {
     if (!focus.target?.id) return [];
     if (
       focus.target.kind === 'character' ||
@@ -407,7 +428,7 @@ export class DirectorAgent<TIntent = SessionActionIntent> {
     if (focus.target.kind === 'shot') {
       return resolveStoryboardFocusDetails(
         this.projectId,
-        this.resolveEffectiveClipId(),
+        this.resolveEffectiveClipId(explicitClipId),
         focus.target.id
       );
     }
@@ -428,7 +449,10 @@ registerCheckpointDelegate({
     const result = await agent.stream({
       message: params.message,
       isSystemTrigger: true,
+      skipOutcomePersist: true,
     });
+    // 检查点二次意图识别作为原卡片的隐藏步骤，直接续写原卡片而不新建气泡
+    result.messageId = params.messageId;
     return applyIntent(result, 'checkpoint', {
       projectId: params.projectId,
       sessionId: params.sessionId,

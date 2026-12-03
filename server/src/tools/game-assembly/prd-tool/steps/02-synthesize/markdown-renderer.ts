@@ -50,6 +50,9 @@ export function formatGddPrdToMarkdown(prd: UniversalPrdSpec): string {
           `${idx + 1}. **\`${inter.id}\`（${modeLabel} ｜ 玩法：\`${inter.kind}\`${timeoutLabel}）**`,
           `   - **操作提示**：${inter.prompt}`,
         ];
+        if (inter.idleLoopPrompt?.trim()) {
+          lines.push(`   - **待机微循环画面**：${inter.idleLoopPrompt.trim()}`);
+        }
         if (inter.config?.searchMode) {
           lines.push(`   - **呈现模式**：\`${inter.config.searchMode}\`（优先匹配关联道具定妆图）`);
         }
@@ -78,8 +81,9 @@ export function formatGddPrdToMarkdown(prd: UniversalPrdSpec): string {
         for (const o of inter.outcomes || []) {
           const addPairs = Object.entries(o.stateChange?.add || {}).map(([k, v]) => `${k} +${v}`).join(', ');
           const statePart = addPairs ? `（写入：\`${addPairs}\`）` : '';
+          const reqPart = o.requireStateTag ? `（解锁条件：\`${o.requireStateTag}\`）` : '';
           const fbPart = o.feedback ? `｜反馈：「${o.feedback}」` : '';
-          lines.push(`     - \`[${o.key}]\` ${o.label}${statePart}${fbPart}`);
+          lines.push(`     - \`[${o.key}]\` ${o.label}${reqPart}${statePart}${fbPart}`);
         }
         return lines.join('\n');
       }).join('\n')

@@ -10,6 +10,7 @@ import { Agent } from '@mastra/core/agent';
 import { LLMProvider } from '../../../../llm/index.js';
 import { generateStructured } from '../../../../utils/llm-diagnostics.js';
 import { ProjectStore } from '../../../../project-store/ProjectStore.js';
+import { resolveProjectStorySource } from '../../../../project-store/story-source.js';
 import {
   ScreenplayModifierInputSchema,
   ScreenplayModifierOutputSchema,
@@ -21,10 +22,7 @@ import {
   STRUCTURED_SCREENPLAY_PATCH_SYSTEM_PROMPT,
   buildStructuredScreenplayPatchPrompt,
 } from './prompt.js';
-import {
-  buildStructuredScreenplayDocument,
-  parseScreenplayMarkdownToStructured,
-} from '../steps/02-screenplay/renderer.js';
+import { buildStructuredScreenplayDocument } from '../steps/02-screenplay/renderer.js';
 
 export const screenplayModifierStep = createStep({
   id: 'patch-screenplay-text',
@@ -46,21 +44,13 @@ export const screenplayModifierStep = createStep({
     }
 
     const store = ProjectStore.getInstance();
-    let existingScreenplayJson = store.getArtifact<any>(projectId, 'screenplay_json');
-    if (!existingScreenplayJson) {
-      const screenplayJsonPath = path.join(store.getProjectDir(projectId), 'screenplay.json');
-      if (fs.existsSync(screenplayJsonPath)) {
-        try {
-          existingScreenplayJson = JSON.parse(fs.readFileSync(screenplayJsonPath, 'utf-8'));
-        } catch {
-          existingScreenplayJson = undefined;
-        }
-      }
-    }
+    const existingScreenplayJson = resolveProjectStorySource(projectId);
 
-    const existingScreenplay = existingScreenplayJson?.scriptMarkdown || '';
-
-    if (!existingScreenplay.trim()) {
+    if (
+      !existingScreenplayJson ||
+      !Array.isArray(existingScreenplayJson.acts) ||
+      existingScreenplayJson.acts.length === 0
+    ) {
       throw new Error(`[ScreenplayModifier] 项目 [${projectId}] 尚未生成结构化剧本 (screenplay.json)，无法执行局部微调`);
     }
 
@@ -124,19 +114,16 @@ export const screenplayModifierStep = createStep({
       throw new Error(`[ScreenplayModifier] 项目 [${projectId}] 缺少有效大纲拓扑 (outline.json)，无法执行结构化局部修改`);
     }
 
-    const structured =
-      existingScreenplayJson && Array.isArray(existingScreenplayJson.acts)
-        ? {
-            acts: existingScreenplayJson.acts,
-            endings: (existingScreenplayJson.endings || []).map((e: any) => ({
-              actNumber: e.actNumber,
-              outcomeKey: e.outcomeKey,
-              endingTitle: e.title || e.endingTitle,
-              endingType: e.endingType,
-              narrativeText: e.summary || e.narrativeText || '',
-            })),
-          }
-        : parseScreenplayMarkdownToStructured(existingScreenplay, outline);
+    const structured = {
+      acts: existingScreenplayJson.acts,
+      endings: (existingScreenplayJson.endings || []).map((e: any) => ({
+        actNumber: e.actNumber,
+        outcomeKey: e.outcomeKey,
+        endingTitle: e.title || e.endingTitle,
+        endingType: e.endingType,
+        narrativeText: e.summary || e.narrativeText || '',
+      })),
+    };
 
     const agent = new Agent({
       id: 'screenplay-structured-modifier-agent',

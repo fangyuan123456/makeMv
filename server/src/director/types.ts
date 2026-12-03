@@ -40,6 +40,13 @@ export interface ChatImageAttachment {
 
 type StudioActiveTab = 'planner' | 'visual' | 'game';
 
+export type MasterPlanLifecycle =
+  | 'running'
+  | 'awaiting_checkpoint'
+  | 'paused'
+  | 'summarizing'
+  | 'settled';
+
 export interface ConversationMessage<TIntent = any> {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -67,6 +74,8 @@ export interface ConversationMessage<TIntent = any> {
   taskError?: string;
   /** 多步 Plan 编排的子任务清单（1 条父消息统筹 N 个原子子 Task） */
   planSteps?: PlanStepRecord[];
+  /** 由 TaskStore 与消息元数据统一投影出的单一计划生命周期状态（SSOT） */
+  planLifecycle?: MasterPlanLifecycle;
   metadata?: Record<string, any>;
 }
 
@@ -106,6 +115,8 @@ export interface AgentStreamOptions<TIntent = any> {
   focus?: AgentFocusContext;
   clipId?: string;
   skipUserMessagePersist?: boolean;
+  /** 检查点隐藏步骤：只产出意图，不新建对话气泡 */
+  skipOutcomePersist?: boolean;
   isSystemTrigger?: boolean;
   targetMessageId?: string;
   abortSignal?: AbortSignal;
@@ -187,6 +198,8 @@ export interface PlanScope {
   targetClipIds?: string[];
   /** 镜头级作用域：只推进指定 shotId（如创作者说“第一镜”时，台本落盘后才能解析出真实编号） */
   targetShotIds?: string[];
+  /** 实体类别作用域：按大类筛选定妆资产（character 角色 / location 场景 / item 道具），清单落盘前即可确定性指定 */
+  targetEntityKinds?: Array<'character' | 'location' | 'item'>;
   /** 实体级作用域：只定妆指定实体（可填实体名、实体 ID 或戏份层级 primary/supporting/minor） */
   targetEntities?: string[];
   /** 纵向范围按幕序号表达（第几幕，从 1 起）。剧本落盘前即可填写，编排时再对应到具体幕 */

@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response } from 'express';
+import { Agent } from '@mastra/core/agent';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
 import { recordScreenplayUpdated } from '../../project-store/freshness.js';
+import { LLMProvider } from '../../llm/provider.js';
+import { generateStructured } from '../../utils/llm-diagnostics.js';
+import { PremiseOutputSchema } from '../../tools/planner/screenplay-tool/steps/01-premise/schema.js';
 import {
   getReviewWithFreshness,
   markReviewRunning,
@@ -20,7 +24,63 @@ import { renderScreenplayMarkdownFromDocument } from '../../project-store/story-
 
 const store = ProjectStore.getInstance();
 
-export const saveScreenplay = (req: Request, res: Response) => {
+/** 提取 Markdown 中代表拓扑结构的锚点行，用于判断用户是否改动了结构 */
+function extractStructureSignature(markdown: string): string {
+  return String(markdown || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        /^##\s+第\s*\d+\s*幕/.test(line) ||
+        /^###\s*【互动钩子/.test(line) ||
+        /^【互动抉择点/.test(line) ||
+        /^-\s*(选项|超时)/.test(line) ||
+        /^【终局[:：]/.test(line)
+    )
+    .join('\n');
+}
+
+/** 当用户在 Markdown 中改动了分幕/互动钩子/终局结构时，调用 LLM 按 PremiseOutputSchema 重建合法 outline */
+async function parseOutlineFromMarkdownWithLLM(
+  markdown: string,
+  previousOutline?: any
+): Promise<any> {
+  const agent = new Agent({
+    id: 'screenplay-markdown-outline-parser',
+    name: 'screenplay-markdown-outline-parser',
+    instructions: `你是互动影游剧本结构解析器。请严格依据创作者修改后的剧本 Markdown，将其分幕结构、互动节点（单线 SEARCH/HOLD/QTE_TAP/TIMING/CLICK 或分支 TIMED_CHOICE）及各结局走向，忠实解析为符合 PremiseOutputSchema 的结构化 JSON。
+铁律：
+1. 必须 100% 忠实于创作者最新 Markdown 中的幕数、幕标题、互动类型、选项文字与终局归属；
+2. 未被改动的视觉风格、人物设定、世界观等元信息优先沿用旧 outline；
+3. 严禁虚构 Markdown 中不存在的新幕或新分支。`,
+    model: LLMProvider.getModel(),
+  });
+
+  const prevMeta = previousOutline
+    ? JSON.stringify(
+        {
+          title: previousOutline.title,
+          genre: previousOutline.genre,
+          logline: previousOutline.logline,
+          visualStyle: previousOutline.visualStyle,
+          characters: previousOutline.characters,
+        },
+        null,
+        2
+      )
+    : '无';
+
+  return generateStructured({
+    agent,
+    prompt: `【旧大纲元信息参考（未改动部分可沿用）】：\n${prevMeta}\n\n【创作者最新剧本 Markdown】：\n\`\`\`markdown\n${markdown}\n\`\`\`\n\n请解析输出最新的结构化 PremiseOutputSchema JSON。`,
+    schema: PremiseOutputSchema,
+    stage: 'planner-edit',
+    step: 'markdown-to-outline',
+    label: '手改剧本结构解析',
+  });
+}
+
+export const saveScreenplay = async (req: Request, res: Response) => {
   try {
     const projectId = req.params.id;
     const { screenplay, actUpdate, endingUpdates } = req.body || {};
@@ -118,16 +178,35 @@ export const saveScreenplay = (req: Request, res: Response) => {
       });
     }
 
-    // 方式 2：全文 Markdown 兜底保存（有 outline 时自动解析重建 screenplay.json）
+    // 方式 2：全文 Markdown 保存（正文微调走 0ms 本地解析；检测到结构改动自动调 LLM 重建 outline.json + screenplay.json）
     if (typeof screenplay !== 'string' || !screenplay.trim()) {
       return sendError(res, 400, '剧本正文不能为空');
     }
 
     let finalMarkdown = screenplay;
     let savedJson = existingJson;
-    if (outline && Array.isArray(outline.actOutlines) && Array.isArray(outline.interactions)) {
-      const parsed = parseScreenplayMarkdownToStructured(screenplay, outline);
-      const screenplayDocument = buildStructuredScreenplayDocument(outline, parsed);
+    const prevRendered = existingJson ? renderScreenplayMarkdownFromDocument(existingJson) : '';
+    const structureChanged =
+      !outline ||
+      !Array.isArray(outline.actOutlines) ||
+      !Array.isArray(outline.interactions) ||
+      (Boolean(prevRendered) &&
+        extractStructureSignature(screenplay) !== extractStructureSignature(prevRendered));
+
+    let effectiveOutline = outline;
+    if (structureChanged) {
+      effectiveOutline = await parseOutlineFromMarkdownWithLLM(screenplay, outline);
+      store.setArtifact(projectId, 'outline', effectiveOutline);
+      fs.writeFileSync(
+        path.join(projectDir, 'outline.json'),
+        JSON.stringify(effectiveOutline, null, 2),
+        'utf-8'
+      );
+    }
+
+    if (effectiveOutline && Array.isArray(effectiveOutline.actOutlines) && Array.isArray(effectiveOutline.interactions)) {
+      const parsed = parseScreenplayMarkdownToStructured(screenplay, effectiveOutline);
+      const screenplayDocument = buildStructuredScreenplayDocument(effectiveOutline, parsed);
       const { scriptMarkdown: renderedMarkdown, ...persistedScreenplayJson } = screenplayDocument;
       finalMarkdown = renderedMarkdown;
       savedJson = persistedScreenplayJson;

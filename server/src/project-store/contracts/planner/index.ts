@@ -70,6 +70,7 @@ export const PrdInteractionOutcomeSchema = z.object({
   key: z.string(),
   label: z.string(),
   stateChange: PrdStateChangeSchema.optional(),
+  requireStateTag: z.string().optional(),
   feedback: z.string().optional(),
 });
 
@@ -81,6 +82,7 @@ export const PrdInteractionNodeSchema = z.object({
   isBranching: z.boolean().optional(),
   prompt: z.string(),
   timeoutSec: z.number().nullable().optional(),
+  idleLoopPrompt: z.string().optional(),
   config: InteractionConfigSchema.optional(),
   outcomes: z.array(PrdInteractionOutcomeSchema),
 });
@@ -94,6 +96,10 @@ export const PrdEndingNodeSchema = z.object({
   isVictory: z.boolean(),
   summary: z.string(),
   rewindTargetClipId: z.string().optional(),
+  narrativeText: z.string().optional(),
+  location: z.string().optional(),
+  characters: z.array(z.string()).optional(),
+  targetDurationSec: z.number().optional(),
 });
 
 export type PrdEndingNode = z.infer<typeof PrdEndingNodeSchema>;

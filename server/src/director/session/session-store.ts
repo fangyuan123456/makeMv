@@ -4,22 +4,20 @@ import { getProjectDir } from '../../project-store/artifact-fs.js';
 import { atomicWriteJsonSync, safeReadJsonSync } from '../../utils/atomicFile.js';
 import { taskStore } from '../../task-engine/task-store.js';
 import { buildPlanStepDescriptor, computePlanAggregate } from '../plan/plan-steps.js';
+import { derivePlanLifecycle } from '../plan/plan-state.js';
 import type {
   ConversationMessage,
-  PlanStepRecord,
 } from '../types.js';
 
 export class AgentSessionStore<TIntent = any> {
   public static readonly UNIFIED_SESSION_ID = 'director';
 
-  private readonly projectId: string;
   private readonly filePath: string;
 
   constructor(projectId: string, sessionId: string = AgentSessionStore.UNIFIED_SESSION_ID) {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId)) {
       throw new Error('非法会话 ID');
     }
-    this.projectId = projectId;
     const chatDir = path.join(getProjectDir(projectId), 'chat');
     fs.mkdirSync(chatDir, { recursive: true });
     this.filePath = path.join(chatDir, `${sessionId}.json`);
@@ -60,23 +58,12 @@ export class AgentSessionStore<TIntent = any> {
           }
           let task = taskStore.getLatestTask(step.taskId);
           if (!task && isHistoricalSuccess) {
-            // 历史事实自愈：若该 Plan 已完成收官复盘，说明步骤已成功执行，自愈补齐 TaskRecord
-            task = {
-              taskId: step.taskId,
-              projectId: this.projectId,
-              toolName: (step as any).toolName || 'film.plan_step',
-              retryCount: 0,
-              maxRetries: 2,
-              status: 'completed',
-              input: {},
-              createdAt: Date.now() - 10000,
-              completedAt: Date.now(),
-              durationMs: 3000,
+            // 历史事实内存投影：只读方法不写盘伪造 TaskRecord
+            return {
+              ...step,
+              status: 'completed' as const,
               progress: { current: 100, total: 100, percent: 100, message: '已完成' },
             };
-            try {
-              taskStore.saveTask(task);
-            } catch {}
           }
 
           if (!task) {
@@ -108,7 +95,7 @@ export class AgentSessionStore<TIntent = any> {
 
         const aggregate = computePlanAggregate(updatedSteps);
         const retried = updatedSteps.some((step, index) => step.taskId !== m.planSteps![index].taskId);
-        return {
+        const hydratedMsg: ConversationMessage<TIntent> = {
           ...m,
           ...(retried ? { metadata: { ...m.metadata, summaryStatus: 'pending' } } : {}),
           planSteps: updatedSteps,
@@ -117,29 +104,20 @@ export class AgentSessionStore<TIntent = any> {
           taskDurationMs: aggregate.taskDurationMs,
           taskError: aggregate.taskError,
         };
+        const planLifecycle = derivePlanLifecycle(hydratedMsg);
+        return planLifecycle ? { ...hydratedMsg, planLifecycle } : hydratedMsg;
       }
 
       // 2. 单任务消息动态投影
       if (m.taskId) {
         let task = taskStore.getLatestTask(m.taskId);
         if (!task && isHistoricalSuccess) {
-          // 历史事实自愈：若该单任务已有复盘结论或收官标记，说明已物理落盘成功，自愈补齐 TaskRecord
-          task = {
-            taskId: m.taskId,
-            projectId: this.projectId,
-            toolName: m.taskTool || 'planner.screenplay_writer',
-            retryCount: 0,
-            maxRetries: 2,
-            status: 'completed',
-            input: {},
-            createdAt: Date.now() - 10000,
-            completedAt: Date.now(),
-            durationMs: 5000,
-            progress: { current: 100, total: 100, percent: 100, message: '已完成' },
+          // 历史事实内存投影：只读方法不写盘伪造 TaskRecord
+          return {
+            ...m,
+            taskStatus: 'completed' as const,
+            taskProgress: { current: 100, total: 100, percent: 100, message: '已完成' },
           };
-          try {
-            taskStore.saveTask(task);
-          } catch {}
         }
 
         return {
@@ -183,6 +161,8 @@ export class AgentSessionStore<TIntent = any> {
       role: record.role,
       content: String(record.content || ''),
       ...(record.clipId ? { clipId: record.clipId } : {}),
+      ...(record.leadInSpeech ? { leadInSpeech: record.leadInSpeech } : {}),
+      ...(record.postSummarySpeech ? { postSummarySpeech: record.postSummarySpeech } : {}),
       ...(record.attachments?.length ? { attachments: record.attachments } : {}),
       createdAt: record.createdAt || new Date().toISOString(),
       ...(record.proposal !== undefined ? { proposal: record.proposal } : {}),
@@ -228,16 +208,18 @@ export class AgentSessionStore<TIntent = any> {
     Object.assign(target, patch);
     this.writeMessages(messages);
   }
-
-  public clearMessages(): void {
-    this.writeMessages([]);
-  }
 }
 
-interface ChatTaskContext {
-  sessionId: string;
-  messageId: string;
-  planStepIndex?: number;
+export function findLatestMasterPlanMessage<TIntent = Record<string, any>>(
+  messages: ConversationMessage<TIntent>[]
+): ConversationMessage<TIntent> | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.metadata?.masterPlan && Array.isArray(m.planSteps) && m.planSteps.length > 0) {
+      return m;
+    }
+  }
+  return undefined;
 }
 
 function stripTaskStateFromMessages<T extends Record<string, any>>(messages: T[]): Record<string, any>[] {

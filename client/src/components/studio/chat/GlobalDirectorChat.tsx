@@ -7,7 +7,7 @@
  * 2. 统一 Plan-and-Execute 联合计划模式：先审阅总方案卡片，批准后跨阶段自动推进。
  */
 
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { TaskRecord } from '../../../types/index.js';
 import {
   UnifiedDirectorConversationClient,
@@ -16,6 +16,7 @@ import {
 } from '../../../lib/DirectorConversation.js';
 import { useDirectorChatFlow } from '../../../hooks/useDirectorChatFlow.js';
 import { DirectorTaskCard } from './DirectorTaskCard.js';
+import { PlanHierarchyTree } from './PlanHierarchyTree.js';
 import { ProposalCard } from './ProposalCard.js';
 import { ChatAttachmentStrip } from './ChatAttachmentStrip.js';
 
@@ -33,7 +34,11 @@ interface GlobalDirectorChatProps {
 const DIRECTOR_LABEL = '总导演';
 
 function normalizeDisplayText(text: string): string {
-  return text.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n');
+  return text
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    // 全链路存储使用 {实体名}，客户端气泡统一投影为 @实体名（排除含冒号/引号/换行的 JSON 片段）
+    .replace(/\{([^{}\n\r\t:,"']{1,24})\}/g, '@$1');
 }
 
 export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
@@ -46,6 +51,8 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
   onConversationActivity,
 }) => {
   const session = useMemo(() => new UnifiedDirectorConversationClient(projectId || ''), [projectId]);
+  const [dockExpanded, setDockExpanded] = React.useState(false);
+  const [undoingMessageId, setUndoingMessageId] = React.useState<string | null>(null);
 
   const defaultWelcome =
     '你好，我是 MakeMv AI 总导演。你可以直接描述想创作的互动影游题材、世界观或核心冲突，我将为你制定覆盖剧本、视觉定妆、分镜摄制与游戏总装的联合制作计划。';
@@ -55,6 +62,7 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
     inputText,
     setInputText,
     pendingImages,
+    setPendingImages,
     isUploadingImage,
     isStreaming,
     isApproving,
@@ -74,6 +82,7 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
     handleRetryTask,
     handleCancelPlan,
     handleStopExecution,
+    reloadHistory,
   } = useDirectorChatFlow({
     projectId,
     session,
@@ -82,6 +91,34 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
     defaultWelcomeMessage: defaultWelcome,
     welcomeMessageId: 'director_welcome',
   });
+
+  const handleUndoToMessage = async (
+    messageId: string,
+    originalText?: string,
+    originalAttachments?: typeof pendingImages
+  ) => {
+    if (!projectId || !messageId || undoingMessageId || isStreaming) return;
+    setUndoingMessageId(messageId);
+    try {
+      const res = await fetch(`/api/chat/sessions/${encodeURIComponent(session.sessionId)}/undo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, messageId }),
+      });
+      if (res.ok) {
+        await reloadHistory();
+        onRefreshProject?.();
+        if (originalText && !inputText.trim()) {
+          setInputText(originalText);
+        }
+        if (originalAttachments && originalAttachments.length > 0 && pendingImages.length === 0) {
+          setPendingImages(originalAttachments);
+        }
+      }
+    } finally {
+      setUndoingMessageId(null);
+    }
+  };
 
   // 当对话中产生了实际任务、提案或用户多轮交互时通知外层收缩全屏
   useEffect(() => {
@@ -96,6 +133,16 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef(true);
+  // 防止用户双击「发送」时，按钮原地切换为「停止」导致第二下误触立即中止请求
+  const [stopButtonReady, setStopButtonReady] = useState(false);
+  useEffect(() => {
+    if (!isStreaming) {
+      setStopButtonReady(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setStopButtonReady(true), 450);
+    return () => window.clearTimeout(timer);
+  }, [isStreaming]);
 
   const handleMessagesScroll = () => {
     const viewport = messagesViewportRef.current;
@@ -150,7 +197,7 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
             onChange={(e) => setInputText(e.target.value)}
             onPaste={handlePasteImages}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void handleSendMessage();
               }
@@ -171,8 +218,9 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
             {isStreaming || (isTaskRunning && !inputText.trim() && pendingImages.length === 0) ? (
               <button
                 type="button"
+                disabled={isStreaming && !stopButtonReady}
                 onClick={() => void handleStopExecution()}
-                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-lg text-xs transition shadow-xs cursor-pointer flex items-center gap-1"
+                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold rounded-lg text-xs transition shadow-xs cursor-pointer flex items-center gap-1"
                 title="停止当前推演与执行任务"
               >
                 <span>■</span>
@@ -247,10 +295,6 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
         <div ref={messagesViewportRef} onScroll={handleMessagesScroll} className="flex-1 overflow-y-auto p-4">
           <div className={`space-y-4 ${isFullscreen ? 'max-w-4xl mx-auto w-full' : ''}`}>
             {(() => {
-              const masterPlanMsgs = messages.filter(
-                (m) => Boolean(m.metadata?.masterPlan && Array.isArray(m.planSteps) && m.planSteps.length > 0)
-              );
-              const latestMasterPlanMsg = masterPlanMsgs.length > 0 ? masterPlanMsgs[masterPlanMsgs.length - 1] : null;
               const renderTaskCard = (
                 msg: typeof messages[number],
                 options?: { hideSpeech?: boolean; hideProposal?: boolean }
@@ -280,39 +324,21 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                 );
               };
 
-              const renderAssistantBubble = (key: string, roleName: string, text: string, isLiveStream = false) => (
-                <div key={key} className="flex flex-col items-start space-y-1">
-                  <span className="text-[10px] font-medium text-slate-400 px-1">{roleName}</span>
-                  <div className="max-w-[88%] p-3.5 rounded-2xl rounded-tl-xs bg-slate-50/90 border border-slate-200/80 text-xs text-slate-800 leading-relaxed break-words shadow-2xs">
-                    <div className="whitespace-pre-wrap">{normalizeDisplayText(text)}</div>
-                    {isLiveStream && <span className="inline-block w-1.5 h-3.5 bg-indigo-600 ml-1 animate-pulse align-middle" />}
-                  </div>
-                </div>
-              );
-
               const showPendingProposal = Boolean(
                 !isStreaming && !streamingTargetId && pendingProposalMsg && pendingProposalMsg.proposal
               );
-              const activeCardMsgId = showPendingProposal
-                ? pendingProposalMsg!.id
-                : latestMasterPlanMsg?.id || null;
 
               return (
                 <>
                   {messages.map((msg) => {
                     const isMasterPlan = Boolean(
-                      msg.metadata?.masterPlan && Array.isArray(msg.planSteps) && msg.planSteps.length > 0
+                      Array.isArray(msg.planSteps) && msg.planSteps.length > 0
                     );
                     const msgRoleName = msg.role === 'user' ? '创作者' : DIRECTOR_LABEL;
                     const isCurrentProposalOwner = showPendingProposal && pendingProposalMsg?.id === msg.id;
 
                     if (isMasterPlan) {
-                      // 仅当该 masterPlan 仍是当前唯一活跃计划卡（未被新提案或新计划替换）时，完整渲染在气泡内
-                      if (activeCardMsgId === msg.id && !isCurrentProposalOwner) {
-                        return renderTaskCard(msg, { hideSpeech: false, hideProposal: true });
-                      }
-
-                      // 已被新提案或新计划替换：保留「开始执行 + 紧凑执行结果条 + 执行复盘（及新提案卡）」在同一个气泡内
+                      // 聊天流内始终保持清爽：只保留「开始执行对白 + 极简执行结果条 + 执行复盘」，活跃进度树与待审提案固定在底部吸底区
                       const preSpeech =
                         msg.leadInSpeech ||
                         (msg.content?.includes('\n\n---\n\n') ? msg.content.split('\n\n---\n\n')[0] : msg.content) ||
@@ -332,8 +358,16 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                       });
                       const totalCount = resolvedSteps.length;
                       const doneCount = resolvedSteps.filter((s) => s.status === 'completed').length;
+                      const runningCount = resolvedSteps.filter(
+                        (s) => s.status === 'running' || s.status === 'pending'
+                      ).length;
                       const failCount = resolvedSteps.filter((s) => s.status === 'failed').length;
                       const cancelCount = resolvedSteps.filter((s) => s.status === 'cancelled').length;
+                      const isFollowUpActive = msg.planLifecycle === 'awaiting_checkpoint';
+                      const isStillActive =
+                        runningCount > 0 ||
+                        msg.planLifecycle === 'running' ||
+                        msg.planLifecycle === 'awaiting_checkpoint';
                       const totalDurationMs =
                         resolvedSteps.reduce((sum, s) => sum + (s.durationMs || 0), 0) || msg.taskDurationMs;
                       const durationSec = totalDurationMs ? (totalDurationMs / 1000).toFixed(1) : undefined;
@@ -352,7 +386,9 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                                 <div className="flex items-center gap-1.5 font-medium text-slate-700">
                                   <span
                                     className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                      failCount > 0
+                                      isStillActive
+                                        ? 'bg-indigo-500 animate-pulse'
+                                        : failCount > 0
                                         ? 'bg-rose-500'
                                         : cancelCount > 0
                                         ? 'bg-amber-500'
@@ -360,7 +396,9 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                                     }`}
                                   />
                                   <span>
-                                    {failCount > 0
+                                    {isStillActive
+                                      ? '执行中'
+                                      : failCount > 0
                                       ? '执行受阻'
                                       : cancelCount > 0
                                       ? '已停止'
@@ -383,7 +421,43 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                             ) : (
                               <>
                                 {postSummary.trim() && (
-                                  <div className="whitespace-pre-wrap">{normalizeDisplayText(postSummary)}</div>
+                                  <div className="space-y-2">
+                                    <div className="whitespace-pre-wrap">{normalizeDisplayText(postSummary)}</div>
+                                    {(() => {
+                                      if (!onNavigateArtifact) return null;
+                                      const links: Array<{ key: string; label: string; ref: PlanStepArtifactRef }> = [];
+                                      const seen = new Set<string>();
+                                      for (const s of resolvedSteps) {
+                                        if (s.status !== 'completed' || !s.artifactRef) continue;
+                                        const ref = s.artifactRef;
+                                        const key = `${ref.tab}:${ref.targetKind || ''}:${ref.targetId || ref.shotId || ref.clipId || ref.label}`;
+                                        if (seen.has(key)) continue;
+                                        seen.add(key);
+                                        const cleanLabel = (ref.label || s.title || '查看产物').replace(/^查看/, '');
+                                        const display = ref.entityLabel && !cleanLabel.includes(ref.entityLabel)
+                                          ? `${ref.entityLabel} · ${cleanLabel}`
+                                          : cleanLabel;
+                                        links.push({ key, label: display, ref });
+                                      }
+                                      if (links.length === 0) return null;
+                                      return (
+                                        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-slate-500">
+                                          <span className="shrink-0 font-medium text-slate-600">产物清单：</span>
+                                          {links.map((item) => (
+                                            <button
+                                              key={item.key}
+                                              type="button"
+                                              onClick={() => onNavigateArtifact(item.ref)}
+                                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-indigo-50/80 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 transition cursor-pointer"
+                                            >
+                                              <span>{item.label}</span>
+                                              <span className="text-[10px] opacity-75">↗</span>
+                                            </button>
+                                          ))}
+                                        </div>
+                                      );
+                                    })()}
+                                  </div>
                                 )}
                                 {isCurrentProposalOwner && msg.proposal && (
                                   <ProposalCard
@@ -410,7 +484,7 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                     }
 
                     return (
-                      <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} space-y-1`}>
+                      <div key={msg.id} className={`group flex flex-col ${isUser ? 'items-end' : 'items-start'} space-y-1`}>
                         <span className="text-[10px] font-medium text-slate-400 px-1">{msgRoleName}</span>
                         <div
                           className={`max-w-[88%] p-3.5 rounded-2xl text-xs leading-relaxed break-words shadow-2xs ${
@@ -436,6 +510,20 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
                             />
                           )}
                         </div>
+                        {isUser && msg.id && !msg.id.startsWith('temp_') && (
+                          <div className="flex items-center gap-1.5 px-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <button
+                              type="button"
+                              onClick={() => void handleUndoToMessage(msg.id, msg.content, msg.attachments)}
+                              disabled={Boolean(undoingMessageId) || isStreaming}
+                              title="撤回到此处（还原对话与项目产物到本条消息之前）"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer transition-colors"
+                            >
+                              <span>↶</span>
+                              <span>{undoingMessageId === msg.id ? '撤回中…' : '撤回到此处'}</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -458,6 +546,78 @@ export const GlobalDirectorChat: React.FC<GlobalDirectorChatProps> = ({
             <div ref={messagesEndRef} />
           </div>
         </div>
+
+        {/* 吸底运行中进度条：默认 1 行紧凑展示，点击展开完整执行树，跑完自动收起 */}
+        {(() => {
+          const masterPlanMsgs = messages.filter(
+            (m) => Boolean(Array.isArray(m.planSteps) && m.planSteps.length > 0)
+          );
+          const latestMasterPlan = masterPlanMsgs.length > 0 ? masterPlanMsgs[masterPlanMsgs.length - 1] : null;
+          const resolvedDockSteps = (latestMasterPlan?.planSteps || []).map((s) => {
+            const live = tasks.find((t) => t.taskId === s.taskId);
+            return { ...s, status: live?.status || s.status };
+          });
+          const isDockFollowUpActive = latestMasterPlan?.planLifecycle === 'awaiting_checkpoint';
+          const isMasterPlanActive = Boolean(
+            latestMasterPlan &&
+              (latestMasterPlan.planLifecycle === 'running' ||
+                latestMasterPlan.planLifecycle === 'awaiting_checkpoint' ||
+                resolvedDockSteps.some((s) => s.status === 'running' || s.status === 'pending'))
+          );
+
+          if (!isMasterPlanActive || !latestMasterPlan) return null;
+
+          const doneCount = resolvedDockSteps.filter((s) => s.status === 'completed').length;
+          const totalCount = resolvedDockSteps.length;
+          const runningStep = resolvedDockSteps.find((s) => s.status === 'running');
+          const pct = computeDisplayPercent(latestMasterPlan);
+
+          return (
+            <div className="shrink-0 border-t border-slate-200/80 bg-white/95 backdrop-blur-xs px-4 py-2">
+              <div className="max-w-3xl mx-auto space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setDockExpanded((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 text-xs text-left cursor-pointer group"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse shrink-0" />
+                    <span className="font-medium text-slate-800 truncate">
+                      {runningStep?.title || (isDockFollowUpActive ? '正在锁定后续执行范围…' : latestMasterPlan.taskTitle || '计划执行中')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {doneCount}/{totalCount} · {pct}%
+                    </span>
+                    <span className="text-[11px] text-indigo-600 group-hover:text-indigo-700">
+                      {dockExpanded ? '收起 ▴' : '展开 ▾'}
+                    </span>
+                  </div>
+                </button>
+
+                <div className="h-1 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-600 transition-all duration-300"
+                    style={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
+                  />
+                </div>
+
+                {dockExpanded && (
+                  <div className="max-h-60 overflow-y-auto pt-0.5">
+                    <PlanHierarchyTree
+                      planPhases={latestMasterPlan.metadata?.planPhases}
+                      planSteps={resolvedDockSteps}
+                      isRunning
+                      onRetryTask={handleRetryTask}
+                      onNavigateArtifact={onNavigateArtifact}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* 底部输入栏 */}
         {renderInputBar(false)}

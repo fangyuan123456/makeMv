@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Agent } from '@mastra/core/agent';
-import { generateObject, type LanguageModelV1 } from 'ai';
+import { generateObject, type LanguageModel } from 'ai';
 import { z, type ZodTypeAny, infer as ZodInfer } from 'zod';
 import { getArtifactDir, STAGE } from '../project-store/artifact-fs.js';
 import { LLMProvider } from '../llm/index.js';
@@ -71,12 +71,13 @@ function asText(value: unknown): string {
   }
 }
 
-/** 从 zod 错误 / JSON 语法错误里抽出字段级问题清单 */
-function extractIssues(cause: unknown): string[] {
-  if (!cause) return [];
+/** 从 zod 错误 / JSON 语法错误里抽出字段级问题清单（支持 AI SDK v5 嵌套 cause.cause） */
+function extractIssues(cause: unknown, depth = 0): string[] {
+  if (!cause || depth > 4) return [];
   const c = cause as {
     issues?: Array<{ path?: Array<string | number>; message?: string; code?: string }>;
     errors?: Array<{ path?: Array<string | number>; message?: string }>;
+    cause?: unknown;
     message?: string;
   };
 
@@ -86,6 +87,10 @@ function extractIssues(cause: unknown): string[] {
       const where = (issue.path || []).join('.') || '(根)';
       return `${where}: ${issue.message || '不符合约束'}`;
     });
+  }
+  if (c.cause) {
+    const nested = extractIssues(c.cause, depth + 1);
+    if (nested.length > 0) return nested;
   }
   if (typeof c.message === 'string' && c.message.trim()) return [c.message.trim()];
   return [];
@@ -198,7 +203,7 @@ export function dumpStructuredFailure(
  */
 export async function generateStructured<S extends ZodTypeAny>(params: {
   agent?: Agent;
-  model?: LanguageModelV1;
+  model?: LanguageModel;
   system?: string;
   prompt: string;
   schema: S;
@@ -217,10 +222,10 @@ export async function generateStructured<S extends ZodTypeAny>(params: {
     throw new RunAbortedError(`【${params.label}】任务已被取消`);
   }
 
-  let agentModel: LanguageModelV1 | undefined;
+  let agentModel: LanguageModel | undefined;
   if (!params.model && agent) {
     try {
-      agentModel = (await agent.getModel()) as unknown as LanguageModelV1;
+      agentModel = (await agent.getModel()) as unknown as LanguageModel;
     } catch {
       agentModel = undefined;
     }
@@ -241,7 +246,8 @@ export async function generateStructured<S extends ZodTypeAny>(params: {
       system: effectiveSystem || undefined,
       prompt,
       schema: schema as any,
-      maxTokens: maxTokens || 8192,
+      temperature: 0.2,
+      maxOutputTokens: maxTokens || 8192,
       abortSignal,
     });
 
@@ -303,7 +309,8 @@ export async function generateStructured<S extends ZodTypeAny>(params: {
               system: effectiveSystem || undefined,
               prompt: continuationPrompt,
               schema: continuationSchema as any,
-              maxTokens: maxTokens || 8192,
+              temperature: 0.2,
+              maxOutputTokens: maxTokens || 8192,
               abortSignal,
             });
 

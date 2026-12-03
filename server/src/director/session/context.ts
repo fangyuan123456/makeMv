@@ -7,7 +7,7 @@
 
 import { TaskStore } from '../../task-engine/task-store.js';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
-import type { AgentSessionStore } from './session-store.js';
+import { findLatestMasterPlanMessage, type AgentSessionStore } from './session-store.js';
 import type {
   ConversationMessage,
   ParsedIntentResult,
@@ -137,9 +137,7 @@ export function inspectSessionState(options: InspectSessionStateOptions): string
       })()
     : '无';
 
-  const latestMasterPlan = [...messages]
-    .reverse()
-    .find((m) => m.metadata?.masterPlan && Array.isArray(m.planSteps) && m.planSteps.length > 0);
+  const latestMasterPlan = findLatestMasterPlanMessage(messages);
   const masterPlanLine = latestMasterPlan
     ? (() => {
         const steps = latestMasterPlan.planSteps!;

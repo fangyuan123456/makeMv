@@ -55,7 +55,6 @@ interface GameAssemblyEvaluation {
   hasPrd: boolean;
   hasIndexHtml: boolean;
   hasStoryJson: boolean;
-  existingFiles: string[];
   clipCount: number;
 }
 
@@ -70,21 +69,6 @@ export function evaluateGameAssemblyPhase(projectId: string): GameAssemblyEvalua
   const gameDir = path.resolve(projectDir, 'game-assembly');
   const hasIndexHtml = fs.existsSync(path.join(gameDir, 'index.html'));
   const hasStoryJson = fs.existsSync(path.join(gameDir, 'story.json'));
-
-  const existingFiles: string[] = [];
-  if (fs.existsSync(gameDir)) {
-    const walk = (dir: string) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          walk(full);
-        } else if (entry.isFile()) {
-          existingFiles.push(path.relative(gameDir, full).replace(/\\/g, '/'));
-        }
-      }
-    };
-    walk(gameDir);
-  }
 
   let phase: GameAssemblyPhase = 'WAITING_FOR_PRD';
   if (hasIndexHtml && hasStoryJson) {
@@ -101,7 +85,6 @@ export function evaluateGameAssemblyPhase(projectId: string): GameAssemblyEvalua
     hasPrd,
     hasIndexHtml,
     hasStoryJson,
-    existingFiles,
     clipCount: Array.isArray(prd?.clips)
       ? prd.clips.length
       : Array.isArray(storySource?.clips)
@@ -176,7 +159,7 @@ export function renderGameAssemblyStatusLine(projectId: string): string {
 
 export function getGameAssemblyPostTaskPrompt(task: any, taskTitle: string): string | null {
   if (task?.toolName === 'game.compile_story' || task?.toolName === 'game.assembly') {
-    return `【系统通知】工序「${taskTitle}」（${task.toolName}）已执行完毕并物理落盘。请以 action="chat_only" 出具简明收官总结。`;
+    return `【系统通知】工序「${taskTitle}」（${task.toolName}）已执行完毕并物理落盘。请调用 reply_only 出具简明收官总结。`;
   }
   return null;
 }

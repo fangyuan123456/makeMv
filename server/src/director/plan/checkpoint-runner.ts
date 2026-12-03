@@ -11,6 +11,7 @@ export interface CheckpointDelegate {
   runCheckpointStream(params: {
     projectId: string;
     sessionId: string;
+    messageId: string;
     message: string;
   }): Promise<ParsedIntentResult | null>;
 }
@@ -33,20 +34,17 @@ function buildCheckpointPrompt(scope: PlanScope, currentStop?: string): string {
   // 定妆这一站专门盯实体范围：上一轮拿不到名字才把停点提前，本轮必须落成真名
   const lookdevScopeLine =
     nextStop === 'film.lookdev'
-      ? '资产清单已落盘：本轮 planScope.targetEntities 只填清单里的真实实体名（如“陈守义”），不要填 primary / supporting / minor——主场景的 importance 同样是 primary，填层级会把场景一起定妆。'
+      ? '资产清单已落盘：本轮 planScope.targetEntities 只填清单里的真实实体名（如“陈守义”），全量则留空。'
       : null;
   return [
     resumeLine,
-    `本轮新的停点：${nextStop}；后续检查点：${remainingText}。`,
-    `纵向范围沿用原计划：targetActs = ${JSON.stringify(scope.targetActs || [])}，targetClipIds = ${JSON.stringify(scope.targetClipIds || [])}；不要再扩大到其他幕。`,
+    `本轮目标终点：endNode = "${nextStop}"；后续检查点：${remainingText}。`,
+    `纵向范围沿用原计划：targetActs = ${JSON.stringify(scope.targetActs || [])}，targetClipIds = ${JSON.stringify(scope.targetClipIds || [])}；不要擅自扩大或缩小幕范围。`,
     ...(lookdevScopeLine ? [lookdevScopeLine] : []),
-    '创作者若指定了“第几镜”，把该镜头真实 shotId 填入 planScope.targetShotIds；编排器只展开这些镜头并在它们完成后停下。',
-    '中间产物（如台本、镜头清单）已经落盘，本轮工具按最新项目上下文重新装配，可以直接写具体的 clipId / shotId。',
-    '请直接调用 emit_director_intent(action: "propose", ...) 编排下一检查点的可执行步骤：',
-    `- planScope.stopAfter = "${nextStop}"；`,
-    `- planScope.followUps = ${JSON.stringify(remaining)}；`,
-    '- operations 只写当前信息足以执行的具体工序，不得预列尚不存在的实体或镜头；',
-    '- 纵向幕范围沿用原计划，reply 只简短说明正在继续，不要说“请审阅授权”。',
+    '创作者若指定了“第几镜”，把该镜头真实 shotId 填入 planScope.targetShotIds；全量则留空。',
+    '请直接调用 plan_pipeline(mode: "propose", endNode: "' + nextStop + '", planScope: {...}, title: "...", description: "...", reply: "...")：',
+    '- 严禁手写 operations！只填 endNode 与 planScope，由系统确定性逐实体/逐镜展开所有具体步骤；',
+    '- reply 只简短说明正在继续，不要说“请审阅授权”。',
   ].join('\n');
 }
 
@@ -80,10 +78,12 @@ export async function runCheckpointFollowUp(
     const result = await checkpointDelegate.runCheckpointStream({
       projectId,
       sessionId,
+      messageId,
       message: buildCheckpointPrompt(scope, currentStop),
     });
-    markStatus('completed');
-    return Boolean(result?.intent);
+    const succeeded = Boolean(result?.intent);
+    markStatus(succeeded ? 'completed' : 'failed');
+    return succeeded;
   } catch (err: any) {
     markStatus('failed');
     console.error(`[CheckpointRunner] 续跑意图识别失败: ${err?.message || String(err)}`);

@@ -65,25 +65,52 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
   const [historyFailed, setHistoryFailed] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const historyLoadKeyRef = useRef<string | null>(null);
+  const historyInFlightRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
+  const pendingHistoryReloadRef = useRef(false);
 
-  const reloadHistory = useCallback(async () => {
+  const reloadHistory = useCallback((): Promise<void> => {
     const key = `${session.projectId}:${session.sessionId}`;
+    const inFlight = historyInFlightRef.current;
+    if (inFlight && inFlight.key === key) {
+      pendingHistoryReloadRef.current = true;
+      return inFlight.promise;
+    }
+
     const welcome: ConversationMessage<TIntent> = {
       id: welcomeMessageId,
       role: 'assistant',
       content: defaultWelcomeMessage,
       createdAt: new Date().toISOString(),
     };
-    try {
-      const history = await session.getHistory();
-      if (historyLoadKeyRef.current !== key) return;
-      setHistoryFailed(false);
-      setMessages(history.length ? history : [welcome]);
-    } catch {
-      if (historyLoadKeyRef.current !== key) return;
-      setHistoryFailed(true);
-      setMessages((prev) => prev.length ? prev : [welcome]);
-    }
+
+    const entry: { key: string; promise: Promise<void> } = {
+      key,
+      promise: Promise.resolve(),
+    };
+    const promise = (async () => {
+      try {
+        const history = await session.getHistory();
+        if (historyLoadKeyRef.current !== key) return;
+        setHistoryFailed(false);
+        setMessages(history.length ? history : [welcome]);
+      } catch {
+        if (historyLoadKeyRef.current !== key) return;
+        setHistoryFailed(true);
+        setMessages((prev) => prev.length ? prev : [welcome]);
+      } finally {
+        if (historyInFlightRef.current === entry) {
+          historyInFlightRef.current = null;
+        }
+        if (pendingHistoryReloadRef.current && historyLoadKeyRef.current === key) {
+          pendingHistoryReloadRef.current = false;
+          void reloadHistory();
+        }
+      }
+    })();
+
+    entry.promise = promise;
+    historyInFlightRef.current = entry;
+    return promise;
   }, [session, welcomeMessageId, defaultWelcomeMessage]);
 
   useEffect(() => {
@@ -101,6 +128,7 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
     if (!projectId) return;
     let disposed = false;
     let hasConnectedOnce = false;
+    let needsResyncOnOpen = false;
     let events: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let lastActivityAt = Date.now();
@@ -111,12 +139,12 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
 
     const handleConnected = () => {
       markAlive();
-      if (hasConnectedOnce) {
+      if (hasConnectedOnce || needsResyncOnOpen) {
+        needsResyncOnOpen = false;
         void reloadHistory();
         onRefreshProjectRef.current?.();
-      } else {
-        hasConnectedOnce = true;
       }
+      hasConnectedOnce = true;
     };
 
     const onTaskEvent = (raw: MessageEvent) => {
@@ -125,7 +153,12 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
         const event = JSON.parse(raw.data);
         if (event?.projectId !== projectId) return;
         if (event?.input?.__chatContext?.sessionId !== session.sessionId) return;
-        if (event.status === 'completed' || event.status === 'failed' || event.status === 'cancelled') {
+        if (
+          event.status === 'completed' ||
+          event.status === 'failed' ||
+          event.status === 'cancelled' ||
+          Boolean(event.replacesTaskId)
+        ) {
           onRefreshProjectRef.current?.();
           void reloadHistory();
         }
@@ -200,6 +233,7 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
       es.addEventListener('summary_event', onSummaryEvent);
       es.onerror = () => {
         if (disposed) return;
+        needsResyncOnOpen = true;
         if (es.readyState === EventSource.CLOSED) {
           closeCurrent();
           scheduleReconnect(2000);
@@ -207,10 +241,28 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
       };
     };
 
-    // 心跳看门狗：后端每 15s 发 ping，超过 35s 无响应说明连接假死，强制重连并补拉历史
+    const ensureFreshConnection = () => {
+      if (disposed) return;
+      if (!events || events.readyState !== EventSource.OPEN || Date.now() - lastActivityAt > 15000) {
+        needsResyncOnOpen = true;
+        closeCurrent();
+        connect();
+        void reloadHistory();
+        onRefreshProjectRef.current?.();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        ensureFreshConnection();
+      }
+    };
+
+    // 心跳看门狗：后端每 15s 发 ping，超过 25s 无响应说明连接假死，强制重连并补拉历史
     const watchdogTimer = setInterval(() => {
       if (disposed) return;
-      if (Date.now() - lastActivityAt > 35000) {
+      if (Date.now() - lastActivityAt > 25000) {
+        needsResyncOnOpen = true;
         closeCurrent();
         connect();
         void reloadHistory();
@@ -218,18 +270,25 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
       }
     }, 10000);
 
+    window.addEventListener('online', ensureFreshConnection);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     connect();
 
     return () => {
       disposed = true;
+      window.removeEventListener('online', ensureFreshConnection);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(watchdogTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       closeCurrent();
     };
   }, [projectId, session.sessionId, reloadHistory]);
 
-  const hasPendingSummary = messages.some((message) =>
-    message.metadata?.summaryStatus === 'pending' || message.metadata?.summaryStatus === 'running'
+  const hasPendingSummary = messages.some(
+    (message) =>
+      message.planLifecycle === 'summarizing' ||
+      message.metadata?.summaryStatus === 'pending' ||
+      message.metadata?.summaryStatus === 'running'
   );
   const hasUnsettledTaskMessage = useMemo(
     () =>
@@ -303,14 +362,18 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
     return () => clearInterval(timer);
   }, [isTaskRunning]);
 
+  const hasActiveFollowUp = messages.some(
+    (m) => m.planLifecycle === 'awaiting_checkpoint'
+  );
+
   useEffect(() => {
-    if ((!hasPendingSummary && !hasUnsettledTaskMessage) || isStreaming) return;
+    if ((!hasPendingSummary && !hasUnsettledTaskMessage && !hasActiveFollowUp) || isStreaming) return;
     const timer = setInterval(() => {
       void reloadHistory();
       onRefreshProjectRef.current?.();
     }, 2000);
     return () => clearInterval(timer);
-  }, [hasPendingSummary, hasUnsettledTaskMessage, isStreaming, reloadHistory]);
+  }, [hasPendingSummary, hasUnsettledTaskMessage, hasActiveFollowUp, isStreaming, reloadHistory]);
 
   useEffect(() => {
     if (!historyFailed || isStreaming) return;
@@ -515,6 +578,7 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
     inputText,
     setInputText,
     pendingImages,
+    setPendingImages,
     isUploadingImage,
     isStreaming,
     isApproving,
@@ -535,5 +599,6 @@ export function useDirectorChatFlow<TIntent extends BaseActionIntent = BaseActio
     handleRetryTask,
     handleCancelPlan,
     handleStopExecution,
+    reloadHistory,
   };
 }

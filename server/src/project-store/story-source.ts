@@ -89,6 +89,9 @@ export function renderScreenplayMarkdownFromDocument(doc: Record<string, any> | 
         }
       }
 
+      if (inter.idleLoopPrompt && String(inter.idleLoopPrompt).trim()) {
+        parts.push(`【待机循环】：${String(inter.idleLoopPrompt).trim()}`);
+      }
       const nextAct = actNumber + 1;
       if (inter.isBranching) {
         const timeoutPart = inter.timeoutSec ? ` | 限时${inter.timeoutSec}s` : '';
@@ -106,7 +109,8 @@ export function renderScreenplayMarkdownFromDocument(doc: Record<string, any> | 
             const dest = isEnding
               ? `终局${matched?.title || o.endingTitle || ''}`
               : `第${nextAct}幕`;
-            return `${formatHookRoutePrefix(o.key)}→${dest}`;
+            const req = o.requireStateTag ? `[需${o.requireStateTag}]` : '';
+            return `${formatHookRoutePrefix(o.key)}${req}→${dest}`;
           })
           .join('；');
         parts.push(`### 【互动钩子：分支 ${inter.kind}${timeoutPart} | ${routeSummary}】`);
@@ -162,6 +166,7 @@ function normalizeScreenplayJsonAsStorySource(doc: Record<string, any>): Record<
         isBranching: inter.isBranching,
         prompt: inter.prompt,
         timeoutSec: inter.timeoutSec ?? null,
+        ...(inter.idleLoopPrompt ? { idleLoopPrompt: inter.idleLoopPrompt } : {}),
         ...(inter.config ? { config: inter.config } : {}),
         outcomes: (inter.outcomes || []).map((o: any) => ({
           key: o.key,
@@ -169,6 +174,7 @@ function normalizeScreenplayJsonAsStorySource(doc: Record<string, any>): Record<
           targetNodeId: o.targetNodeId || (o.targetType === 'CONTINUE_MAINLINE' ? nextClipId : undefined),
           targetEndingId: o.targetEndingId,
           stateTag: o.stateTag,
+          ...(o.requireStateTag ? { requireStateTag: o.requireStateTag } : {}),
           feedback: o.feedback,
         })),
       });
@@ -185,6 +191,7 @@ function normalizeScreenplayJsonAsStorySource(doc: Record<string, any>): Record<
         normalizedWiring.push({
           from: interId,
           onOutcome: o.key,
+          ...(o.requireStateTag ? { condition: o.requireStateTag } : {}),
           to,
         });
       }

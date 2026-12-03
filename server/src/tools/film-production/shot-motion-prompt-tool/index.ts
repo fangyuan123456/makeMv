@@ -27,7 +27,7 @@ export class ShotMotionPromptTool extends BaseTaskTool<
   ShotMotionPromptOutput
 > {
   public readonly toolName = 'film.shot_motion_prompt';
-  public readonly description = '单镜视频时序动态与运镜推演工具 (Motion-First)。以首帧起幅状态与视觉画面为物理基准，专注推演3~5秒连贯动作流、主角核心表演、同框全员生理微动态（呼吸/眼动/随动）与次级环境物理流，或执行定向微调，彻底消灭背景蜡像假人感。';
+  public readonly description = '单镜多机位视频时序动态与运镜推演工具（Ref2V）。默认按分幕剧情、场景空间布局、前序落幅与出场资产从零推演完整段落多机位动态提示词（可附带 instruction 指导）；仅当显式传入 mode: "modify" 或 customVideoPrompt 时在既有提示词上局部微调。';
   public readonly inputSchema = ShotMotionPromptInputSchema;
   public readonly outputSchema = ShotMotionPromptOutputSchema;
 
@@ -43,13 +43,12 @@ export class ShotMotionPromptTool extends BaseTaskTool<
 
   /**
    * 双轨正交解耦路由分发：
-   * 1. 当入参包含 mode === 'modify'、修改要求 instruction 或自定义词时，派发至微调手术轨；
-   * 2. 否则默认执行从 0 到 1 的视频动态时序推演流水线。
+   * 1. 仅当显式传入 mode === 'modify' 或 customVideoPrompt 时，派发至既有提示词微调手术轨；
+   * 2. 默认（含带 instruction 的重新生成/重推）均走从 0 到 1 的完整推演流水线，避免沿用旧提示词里的错误方位或结构。
    */
   protected buildWorkflow(input?: any) {
     if (
       input?.mode === 'modify' ||
-      (input?.instruction && input.instruction.trim()) ||
       (input?.customVideoPrompt && input.customVideoPrompt.trim())
     ) {
       return createShotMotionPromptModifierWorkflow();

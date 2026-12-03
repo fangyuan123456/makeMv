@@ -180,6 +180,34 @@ export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
     return inferArtifactRef(msg.taskTool || liveTask?.toolName, params);
   }, [hasPlanSteps, isCompleted, liveTask, msg.proposal, msg.taskTool]);
 
+  // 复盘内嵌产物清单：收集本次已完成的步骤产物并按跳转目标去重（不区分 v1/v2 版本）
+  const completedArtifactLinks = useMemo(() => {
+    const list: Array<{ key: string; label: string; ref: PlanStepArtifactRef }> = [];
+    const seen = new Set<string>();
+    const pushRef = (ref: PlanStepArtifactRef | null | undefined, fallbackTitle?: string) => {
+      if (!ref) return;
+      const key = `${ref.tab}:${ref.targetKind || ''}:${ref.targetId || ref.shotId || ref.clipId || ref.label}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const cleanLabel = (ref.label || fallbackTitle || '查看产物').replace(/^查看/, '');
+      const display = ref.entityLabel && !cleanLabel.includes(ref.entityLabel)
+        ? `${ref.entityLabel} · ${cleanLabel}`
+        : cleanLabel;
+      list.push({ key, label: display, ref });
+    };
+
+    if (hasPlanSteps) {
+      for (const step of resolvedPlanSteps) {
+        if (step.status !== 'completed') continue;
+        const ref = step.artifactRef || inferArtifactRef(step.tool);
+        pushRef(ref, step.title);
+      }
+    } else if (singleTaskArtifactRef) {
+      pushRef(singleTaskArtifactRef, msg.taskTitle);
+    }
+    return list;
+  }, [hasPlanSteps, resolvedPlanSteps, singleTaskArtifactRef, msg.taskTitle]);
+
   return (
     <div className="flex flex-col items-start space-y-1.5 w-full">
       <div className="flex items-center space-x-1.5 px-1">
@@ -264,7 +292,7 @@ export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
         {/* 3.5 Plan-and-Execute 三层折叠执行树（阶段 → Tool → 具体实例） */}
         {hasPlanSteps && (
           <PlanHierarchyTree
-            planPhases={msg.metadata?.planPhases || msg.proposal?.planPhases}
+            planPhases={msg.metadata?.planPhases}
             planSteps={resolvedPlanSteps}
             isRunning={isRunning}
             isStreamingSummary={isStreamingSummary}
@@ -287,8 +315,24 @@ export const DirectorTaskCard: React.FC<DirectorTaskCardProps> = ({
         )}
 
         {!hideSpeech && postSummary && !isStreamingSummary && (
-          <div className="whitespace-pre-wrap leading-relaxed text-slate-800">
-            {postSummary}
+          <div className="space-y-2 text-slate-800">
+            <div className="whitespace-pre-wrap leading-relaxed">{postSummary}</div>
+            {completedArtifactLinks.length > 0 && onNavigateArtifact && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-slate-500">
+                <span className="shrink-0 font-medium text-slate-600">产物清单：</span>
+                {completedArtifactLinks.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => onNavigateArtifact(item.ref)}
+                    className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-indigo-50/80 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 transition cursor-pointer"
+                  >
+                    <span>{item.label}</span>
+                    <span className="text-[10px] opacity-75">↗</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

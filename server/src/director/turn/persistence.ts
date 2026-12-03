@@ -4,6 +4,7 @@
  * 会话读写通过注入的 store 完成，本模块不持有 Agent 实例。
  */
 
+import { stageIndexOfPhase } from '../plan/pipeline-catalog.js';
 import { hydratePlanSteps } from '../plan/plan-steps.js';
 import type { ConversationMessage, ParsedIntentResult } from '../types.js';
 
@@ -71,18 +72,26 @@ export function persistStreamOutcome<TIntent>(
         );
         const remainingPhases = prevPhases.filter((p: any) => !completedPhaseIds.has(p.phaseId));
         const newPhases = Array.isArray(enrichedProposal.planPhases) ? enrichedProposal.planPhases : [];
+        const newScope = enrichedProposal.planScope || {};
+        const prevEndRank = prevScope?.endPhase ? stageIndexOfPhase(`phase_${prevScope.endPhase}`) : -1;
+        const newEndRank = newScope?.endPhase ? stageIndexOfPhase(`phase_${newScope.endPhase}`) : -1;
+        // 仅当旧计划目标严格在新提案下游（即旧计划尚未跑完中断后接续剩余阶段）时，才补挂剩余阶段骨架与更远 endPhase；
+        // 严禁把上一阶段的 targetEntities / targetShotIds / targetClipIds 等局部窄过滤无脑拷贝到新阶段提案上，
+        // 也严禁把 endPhase 往回覆写（例如旧计划停在 lookdev，却覆写新分镜提案的 storyboard）。
+        const shouldExtendEndPhase = prevEndRank > newEndRank && remainingPhases.length > 0;
         const existingIds = new Set(newPhases.map((p: any) => p.phaseId));
-        const mergedPhases = [
-          ...newPhases,
-          ...remainingPhases.filter((p: any) => !existingIds.has(p.phaseId)),
-        ];
+        const mergedPhases = shouldExtendEndPhase
+          ? [
+              ...newPhases,
+              ...remainingPhases.filter((p: any) => !existingIds.has(p.phaseId)),
+            ]
+          : newPhases;
         enrichedProposal = {
           ...enrichedProposal,
-          ...(prevScope
+          ...(shouldExtendEndPhase
             ? {
                 planScope: {
-                  ...prevScope,
-                  ...(enrichedProposal.planScope || {}),
+                  ...newScope,
                   endPhase: prevScope.endPhase,
                 },
               }

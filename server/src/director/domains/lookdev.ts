@@ -28,6 +28,7 @@ export function lookdevCapabilities(): SubmittableToolSpec[] {
       description: entitySpecTool.description,
       schema: entitySpecTool.inputSchema || z.any(),
       targetKind: 'character',
+      producesTargetEntity: true,
     },
     {
       toolName: lookdevTool.toolName,
@@ -42,24 +43,13 @@ export function lookdevCapabilities(): SubmittableToolSpec[] {
         if (!targetKind || !targetId) {
           return { ok: false, message: '定妆工序缺少目标类型 targetKind 或目标编号 targetId' };
         }
-        const { characters, locations, items } = getLookdevContext(ctx.projectId);
-        const poolMap: Record<string, { pool: any[]; idKey: string; label: string }> = {
-          character: { pool: characters, idKey: 'characterId', label: '角色' },
-          location: { pool: locations, idKey: 'locationId', label: '场景' },
-          item: { pool: items, idKey: 'itemId', label: '道具' },
-        };
-        const targetMeta = poolMap[targetKind];
-        if (targetMeta) {
-          const found = targetMeta.pool.find((e: any) => e[targetMeta.idKey] === targetId || e.id === targetId);
-          if (!found) {
-            const valid = targetMeta.pool
-              .map((e: any) => `${e.name || e[targetMeta.idKey]}(${e[targetMeta.idKey] || e.id})`)
-              .join('、');
-            return {
-              ok: false,
-              message: `在当前项目中未找到${targetMeta.label} [${targetId}]，当前合法${targetMeta.label}为：${valid || '暂无'}`,
-            };
-          }
+        const foundRes = findLookdevEntityOrError(ctx.projectId, targetKind, targetId);
+        if (!foundRes.ok) return foundRes;
+        if (foundRes.entity && !foundRes.entity.promptZh && !ctx.allowPendingUpstream) {
+          return {
+            ok: false,
+            message: `${foundRes.label}【${foundRes.entity.name || targetId}】尚未提炼视觉规格提示词，无法直接定妆出图，请先提炼视觉规格提示词后再定妆。`,
+          };
         }
         return { ok: true, data: params };
       },
@@ -77,25 +67,13 @@ export function lookdevCapabilities(): SubmittableToolSpec[] {
           return { ok: false, message: '高清超分参数不完整，请指明目标类型 targetKind 与目标编号 targetId。' };
         }
         if (['character', 'location', 'item'].includes(targetKind)) {
-          const { characters, locations, items } = getLookdevContext(ctx.projectId);
-          const pool = targetKind === 'character' ? characters : targetKind === 'location' ? locations : items;
-          const kindLabel = targetKind === 'character' ? '角色' : targetKind === 'location' ? '场景' : '道具';
-          const matched = pool.find(
-            (item: any) => (item.characterId || item.locationId || item.itemId || item.id) === targetId
-          );
-          if (!matched) {
-            const valid = pool
-              .map((item: any) => `${item.name || item.id}(${item.characterId || item.locationId || item.itemId || item.id})`)
-              .join('、');
-            return {
-              ok: false,
-              message: `在当前项目中未找到${kindLabel} [${targetId}]，当前合法资产为：${valid || '暂无'}`,
-            };
-          }
+          const foundRes = findLookdevEntityOrError(ctx.projectId, targetKind, targetId);
+          if (!foundRes.ok) return foundRes;
+          const matched = foundRes.entity;
           if (!matched.imageUrl && !ctx.allowPendingUpstream) {
             return {
               ok: false,
-              message: `${kindLabel}【${matched.name || targetId}】尚未生成定妆图，无法执行高清超分，请先进行视觉定妆。`,
+              message: `${foundRes.label}【${matched.name || targetId}】尚未生成定妆图，无法执行高清超分，请先进行视觉定妆。`,
             };
           }
           const upscaleMeta = getActiveEntityUpscale(matched);
@@ -118,9 +96,7 @@ export function lookdevCapabilities(): SubmittableToolSpec[] {
 }
 
 import { ProjectStore } from '../../project-store/ProjectStore.js';
-import { computeProjectStaleMap } from '../../project-store/freshness.js';
 import type { ImageUpscaleMeta } from '../../project-store/contracts/film-production/lookdev.js';
-import { getTaskHealthSnapshot } from '../session/task-health.js';
 
 function getActiveEntityUpscale(entity: any): ImageUpscaleMeta | undefined {
   if (!entity?.imageUrl || !Array.isArray(entity.versions) || entity.versions.length === 0) {
@@ -135,62 +111,50 @@ function getActiveEntityUpscale(entity: any): ImageUpscaleMeta | undefined {
   return activeVersion?.upscale;
 }
 
-function formatImageAndUpscaleStatus(entity: any, readyLabel: string): string {
-  if (!entity?.imageUrl) return '待定妆';
-  const up = getActiveEntityUpscale(entity);
-  return up ? `${readyLabel}（已超分 ${up.multiplier}×）` : `${readyLabel}（未超分）`;
-}
-
-function summarizeVisualSpec(entity: any): string {
-  const raw = String(entity?.promptZh || entity?.appearanceSummary || entity?.description || '').trim();
-  if (!raw) return '未定';
-  return raw.length > 150 ? `${raw.slice(0, 150)}...` : raw;
+function findLookdevEntityOrError(
+  projectId: string,
+  targetKind: string,
+  targetId: string
+): { ok: true; entity?: any; label: string } | { ok: false; message: string } {
+  const { characters, locations, items } = getLookdevContext(projectId);
+  const poolMap: Record<string, { pool: any[]; idKey: string; label: string }> = {
+    character: { pool: characters, idKey: 'characterId', label: '角色' },
+    location: { pool: locations, idKey: 'locationId', label: '场景' },
+    item: { pool: items, idKey: 'itemId', label: '道具' },
+  };
+  const meta = poolMap[targetKind];
+  if (!meta) return { ok: true, label: targetKind };
+  const entity = meta.pool.find((e: any) => e[meta.idKey] === targetId || e.id === targetId);
+  if (!entity) {
+    const valid = meta.pool
+      .map((e: any) => `${e.name || e[meta.idKey]}(${e[meta.idKey] || e.id})`)
+      .join('、');
+    return {
+      ok: false,
+      message: `在当前项目中未找到${meta.label} [${targetId}]，当前合法${meta.label}为：${valid || '暂无'}`,
+    };
+  }
+  return { ok: true, entity, label: meta.label };
 }
 
 function getLookdevContext(projectId: string) {
   const store = ProjectStore.getInstance();
   const project = store.getProject(projectId) as any;
   const entities = (store.getArtifact(projectId, 'lookdev_entities') as any) || project?.entities || {};
-  const prd = (store.getArtifact(projectId, 'prd') as any) || project?.prd || {};
   const characters: any[] = Array.isArray(entities.characters) ? entities.characters : [];
   const locations: any[] = Array.isArray(entities.locations) ? entities.locations : [];
   const items: any[] = Array.isArray(entities.items) ? entities.items : [];
   const pendingChars = characters.filter((character) => !character.imageUrl);
   const pendingLocs = locations.filter((location) => !location.imageUrl);
   const pendingItems = items.filter((item) => !item.imageUrl);
-  const unupscaledChars = characters.filter((character) => Boolean(character.imageUrl) && !getActiveEntityUpscale(character));
-  const unupscaledLocs = locations.filter((location) => Boolean(location.imageUrl) && !getActiveEntityUpscale(location));
-  const unupscaledItems = items.filter((item) => Boolean(item.imageUrl) && !getActiveEntityUpscale(item));
-
-  // 4. 全链路感知：设定已重新提炼或手改、导致旧定妆图过期的脏实体
-  const staleMap = computeProjectStaleMap(projectId);
-  const staleEntities = Object.entries(staleMap.entities || {}).map(([id, s]) => ({ id, ...s }));
-  const staleChars = staleEntities.filter((e) => e.kind === 'character');
-  const staleLocs = staleEntities.filter((e) => e.kind === 'location');
-  const staleItems = staleEntities.filter((e) => e.kind === 'item');
-
-  // 5. 任务流水健康感知：失败任务与进行中任务实时快照
-  const taskHealth = getTaskHealthSnapshot(projectId, 'film.');
 
   return {
-    project, entities, prd, characters, locations, items, pendingChars, pendingLocs, pendingItems,
-    unupscaledChars, unupscaledLocs, unupscaledItems,
-    staleMap, staleEntities, staleChars, staleLocs, staleItems,
-    taskHealth,
-    pendingCharIds: pendingChars.map((character) => character.characterId || character.id),
-    pendingLocIds: pendingLocs.map((location) => location.locationId || location.id),
-    pendingItemIds: pendingItems.map((item) => item.itemId || item.id),
-    charSummary: characters.map((character) =>
-      `- 角色[${character.name}](ID: ${character.characterId || character.id}): 身份=${character.identity || '未知'}, 实图造型=${summarizeVisualSpec(character)}, 定妆图=${formatImageAndUpscaleStatus(character, '已定妆')}`
-    ).join('\n'),
-    locSummary: locations.map((location) => {
-      const layout = location.spatialLayout;
-      const layoutDesc = layout ? ` 空间蓝图=[${layout}]` : '';
-      return `- 场景[${location.name}](ID: ${location.locationId || location.id}): 氛围=${location.atmosphere || '未知'}, 陈设=${location.appearanceSummary || '未知'}, 概念图=${formatImageAndUpscaleStatus(location, '已出图')}${layoutDesc}`;
-    }).join('\n'),
-    itemSummary: items.map((item) =>
-      `- 道具[${item.name}](ID: ${item.itemId || item.id}): 实图设定=${summarizeVisualSpec(item)}, 特写=${formatImageAndUpscaleStatus(item, '已出图')}`
-    ).join('\n'),
+    characters,
+    locations,
+    items,
+    pendingChars,
+    pendingLocs,
+    pendingItems,
   };
 }
 
@@ -209,17 +173,26 @@ const IMPORTANCE_ALIASES: Record<string, string> = {
   次要角色: 'minor',
 };
 
-/** targetEntities 里的一个值是否命中该实体：名字 / ID / 戏份层级 */
-function entityMatchesScope(item: any, id: string, target: string): boolean {
+/** targetEntities 里的一个值是否命中该实体：名字 / ID / 戏份层级（角色戏份别名仅匹配 character，不误伤场景与道具） */
+function entityMatchesScope(
+  item: any,
+  id: string,
+  kind: LookdevEntityRef['targetKind'],
+  target: string
+): boolean {
   const value = target.trim();
+  const isCharacterRoleAlias = value in IMPORTANCE_ALIASES;
   const importance = String(IMPORTANCE_ALIASES[value] || value).toLowerCase();
+  const matchesImportance =
+    (!isCharacterRoleAlias || kind === 'character') &&
+    importance === String(item.importance || '').toLowerCase();
   return (
     value === id ||
     value === item.name ||
     value === item.characterId ||
     value === item.locationId ||
     value === item.itemId ||
-    importance === String(item.importance || '').toLowerCase()
+    matchesImportance
   );
 }
 
@@ -228,9 +201,10 @@ export function getPendingLookdevEntities(params: {
   projectId: string;
   onlyStale?: boolean;
   staleMap?: ProjectStaleMap | null;
+  targetEntityKinds?: Array<LookdevEntityRef['targetKind']>;
   targetEntities?: string[];
 }): LookdevEntityRef[] {
-  const { projectId, onlyStale, staleMap, targetEntities } = params;
+  const { projectId, onlyStale, staleMap, targetEntityKinds, targetEntities } = params;
   const { characters, locations, items } = getLookdevContext(projectId);
   const groups: Array<{ list: any[]; kind: LookdevEntityRef['targetKind']; idKey: string }> = [
     { list: characters, kind: 'character', idKey: 'characterId' },
@@ -240,13 +214,14 @@ export function getPendingLookdevEntities(params: {
 
   const entities: LookdevEntityRef[] = [];
   for (const { list, kind, idKey } of groups) {
+    if (targetEntityKinds?.length && !targetEntityKinds.includes(kind)) continue;
     for (const item of list) {
       const id = item[idKey] || item.id;
       if (!id) continue;
       const needsRun = !onlyStale || !item.imageUrl || !item.promptZh || Boolean(staleMap?.entities?.[id]);
       const inScope =
         !targetEntities?.length ||
-        targetEntities.some((target) => entityMatchesScope(item, id, String(target)));
+        targetEntities.some((target) => entityMatchesScope(item, id, kind, String(target)));
       if (needsRun && inScope) {
         entities.push({ targetKind: kind, targetId: id, label: item.name || id });
       }
@@ -336,10 +311,18 @@ export async function expandNextEntityStep(params: {
 
 export function renderLookdevStatusLine(projectId: string): string {
   const lookdevCtx = getLookdevContext(projectId);
-  const charList = lookdevCtx.characters.map((c: any) => `${c.name}(${c.characterId})`).join('、') || '暂无';
-  const locList = lookdevCtx.locations.map((l: any) => `${l.name}(${l.locationId})`).join('、') || '暂无';
-  const itemList = lookdevCtx.items.map((i: any) => `${i.name}(${i.itemId})`).join('、') || '暂无';
-  return `- 阶段 2 · 视觉资产库：角色[${charList}] | 场景[${locList}] | 道具[${itemList}]（待定妆: 角色${lookdevCtx.pendingChars.length}/场景${lookdevCtx.pendingLocs.length}/道具${lookdevCtx.pendingItems.length}）`;
+  const fmt = (e: any, idKey: string) => {
+    const specState = e.promptZh ? '已提词' : '待提词';
+    const imgState = e.imageUrl ? '已定妆' : '待定妆';
+    return `${e.name}(${e[idKey]}|${specState}/${imgState})`;
+  };
+  const charList = lookdevCtx.characters.map((c: any) => fmt(c, 'characterId')).join('、') || '暂无';
+  const locList = lookdevCtx.locations.map((l: any) => fmt(l, 'locationId')).join('、') || '暂无';
+  const itemList = lookdevCtx.items.map((i: any) => fmt(i, 'itemId')).join('、') || '暂无';
+  const pendingSpecChars = lookdevCtx.characters.filter((c: any) => !c.promptZh).length;
+  const pendingSpecLocs = lookdevCtx.locations.filter((l: any) => !l.promptZh).length;
+  const pendingSpecItems = lookdevCtx.items.filter((i: any) => !i.promptZh).length;
+  return `- 阶段 2 · 视觉资产库：角色[${charList}] | 场景[${locList}] | 道具[${itemList}]（待提词: 角色${pendingSpecChars}/场景${pendingSpecLocs}/道具${pendingSpecItems}；待定妆: 角色${lookdevCtx.pendingChars.length}/场景${lookdevCtx.pendingLocs.length}/道具${lookdevCtx.pendingItems.length}）`;
 }
 
 export function resolveLookdevFocusDetails(projectId: string, entityId: string): string[] {

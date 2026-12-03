@@ -8,9 +8,13 @@ import { Agent } from '@mastra/core/agent';
 import { LLMProvider } from '../../../../llm/index.js';
 import { ProjectStore } from '../../../../project-store/ProjectStore.js';
 import { generateStructured } from '../../../../utils/llm-diagnostics.js';
+import { normalizeAtMentionsToBraces } from '../../../../utils/entity-mention.js';
 import {
   ShotMotionPromptOutputSchema,
-  type ShotMotionPromptOutput,
+  ShotMotionPlanSchema,
+  ShotMotionContinuityPlanSchema,
+  assembleShotVideoPrompt,
+  type ShotMotionPlan,
 } from '../steps/01-motion-prompt/schema.js';
 import {
   ShotMotionPromptModifierInputSchema,
@@ -33,12 +37,21 @@ export const shotMotionPromptModifierStep = createStep({
     const currentClip = (filmSpec.clips || []).find((c: any) => c.clipId === input.clipId);
     if (!currentClip) throw new Error(`未找到分幕 [${input.clipId}]`);
 
-    const currentShot = (currentClip.shots || []).find((s: any) => s.shotId === input.shotId);
+    const shotList: any[] = currentClip.shots || [];
+    const shotIdx = shotList.findIndex((s: any) => s.shotId === input.shotId);
+    const currentShot = shotIdx >= 0 ? shotList[shotIdx] : undefined;
     if (!currentShot) throw new Error(`未找到镜头 [${input.shotId}]`);
+    const prevShot = shotIdx > 0 ? shotList[shotIdx - 1] : undefined;
+    const isSameSceneAsPrev = Boolean(
+      prevShot &&
+        (!currentShot.locationId || !prevShot.locationId || currentShot.locationId === prevShot.locationId)
+    );
+    const hasContinuityRef = Boolean(isSameSceneAsPrev && currentShot.continuityMode !== 'detached');
 
-    // 若创作者直接指定了 customVideoPrompt，直接对齐生效
+    // 若创作者直接指定了 customVideoPrompt，统一规约 @实体名 -> {实体名} 后落盘
     if (input.customVideoPrompt && input.customVideoPrompt.trim()) {
-      currentShot.videoPrompt = input.customVideoPrompt.trim();
+      const lookdevEntities = store.getArtifact<any>(input.projectId, 'lookdev_entities');
+      currentShot.videoPrompt = normalizeAtMentionsToBraces(input.customVideoPrompt.trim(), lookdevEntities);
       store.setArtifact(input.projectId, 'film_spec', filmSpec);
       return {
         projectId: input.projectId,
@@ -51,6 +64,16 @@ export const shotMotionPromptModifierStep = createStep({
       };
     }
 
+    const lookdevEntities = store.getArtifact<any>(input.projectId, 'lookdev_entities') || {};
+    const allLocations = Array.isArray(lookdevEntities.locations) ? lookdevEntities.locations : [];
+    const locNameOrId = currentShot.locationId || currentShot.location || currentClip.location || '';
+    const matchedLocation = allLocations.find(
+      (l: any) =>
+        (currentShot.locationId && (l.locationId === currentShot.locationId || l.id === currentShot.locationId)) ||
+        (locNameOrId && (l.name === locNameOrId || l.locationId === locNameOrId || l.id === locNameOrId))
+    );
+    const locationSpatialLayout = String(matchedLocation?.spatialLayout || '').trim() || undefined;
+
     const promptText = buildShotMotionModifierPrompt({
       shot: {
         shotId: currentShot.shotId,
@@ -58,26 +81,29 @@ export const shotMotionPromptModifierStep = createStep({
         videoPrompt: currentShot.videoPrompt,
       },
       instruction: input.instruction,
+      locationSpatialLayout: hasContinuityRef ? undefined : locationSpatialLayout,
+      hasContinuityRef,
     });
 
     const agent = new Agent({
       id: 'shot-motion-prompt-modifier',
       name: 'shot-motion-prompt-modifier',
-      instructions: '你是一名顶级电影视效指导，擅长对既有动态时序执行定向微调，保持首帧起幅一致性并丰富全员微动态。',
+      instructions: '你是一名顶级电影导演兼摄影指导，擅长对 H3 Ref2V 段落多机位方案执行精准定向微调，严格服从景别物理边界与接戏留空规则。',
       model: LLMProvider.getModel(),
     });
 
     const result = (await generateStructured({
       agent,
-      schema: ShotMotionPromptOutputSchema.omit({ projectId: true, clipId: true, shotId: true }),
+      schema: hasContinuityRef ? ShotMotionContinuityPlanSchema : ShotMotionPlanSchema,
       prompt: promptText,
       stage: 'film-tool',
       step: 'shot-motion-prompt-modify',
       label: `视频动态微调·${input.shotId}`,
       abortSignal,
-    })) as Partial<ShotMotionPromptOutput>;
+    })) as Partial<ShotMotionPlan>;
 
-    currentShot.videoPrompt = result.videoPrompt || currentShot.videoPrompt;
+    const assembledPrompt = assembleShotVideoPrompt(result);
+    currentShot.videoPrompt = assembledPrompt || currentShot.videoPrompt;
     if (result.motionDirective) currentShot.motionDirective = result.motionDirective;
     if (result.dynamicDirective) currentShot.dynamicDirective = result.dynamicDirective;
     if (result.focusDirective) currentShot.focusDirective = result.focusDirective;

@@ -5,8 +5,11 @@ import { z } from 'zod';
 import { DirectorAgent } from '../src/director/director.js';
 import { evaluateGameAssemblyPhase } from '../src/director/domains/game-assembly.js';
 import { mergeStreamedAndToolReply } from '../src/director/turn/speech.js';
+import { consumeStreamAndResolveIntent } from '../src/director/turn/stream.js';
+import { persistStreamOutcome } from '../src/director/turn/persistence.js';
+import { getPendingLookdevEntities } from '../src/director/domains/lookdev.js';
+import { compileFixedPipelineIntent } from '../src/director/plan/fixed-pipeline.js';
 import { createIntentTools, DirectorIntentResolver } from '../src/director/intent/intent.js';
-import { compilePlan } from '../src/director/intent/plan-compile.js';
 import { JsonStreamStringExtractor } from '../src/utils/JsonStreamStringExtractor.js';
 import {
   advanceMasterPlanIfNeeded,
@@ -90,8 +93,9 @@ class IntentTestAgent extends DirectorAgent {
 test('lookdev agent resolves a single-entity propose intent correctly', () => {
   const projectId = `test_lookdev_propose_${Date.now()}`;
   const store = ProjectStore.getInstance();
+  store.setArtifact(projectId, 'screenplay_json', { clips: [{ id: 'c1', title: '第一幕' }] });
   store.setArtifact(projectId, 'lookdev_entities', {
-    characters: [{ characterId: 'char_001', name: '林薇' }],
+    characters: [{ characterId: 'char_001', name: '林薇', promptZh: '黑色风衣女侦探，写实电影光影' }],
     locations: [],
     items: [],
   });
@@ -149,6 +153,7 @@ test('approval only executes the pending proposal and its saved parameters', () 
 
 test('approval rejects malformed saved asset modification parameters', () => {
   const projectId = `test_invalid_saved_proposal_${Date.now()}`;
+  ProjectStore.getInstance().setArtifact(projectId, 'screenplay_json', { clips: [{ id: 'c1', title: '第一幕' }] });
   const session = new DirectorAgent({ projectId, sessionId: 'lookdev' });
   try {
     session.appendMessage({
@@ -346,6 +351,13 @@ test('JsonStreamStringExtractor only extracts top-level target key and skips non
 
 test('storyboard agent injects current clipId for single-step storyboard planning', () => {
   const projectId = `test_sb_clip_${Date.now()}`;
+  const store = ProjectStore.getInstance();
+  store.setArtifact(projectId, 'screenplay_json', { clips: [{ id: 'c1', title: '第一幕' }, { id: 'c2', title: '第二幕' }] });
+  store.setArtifact(projectId, 'lookdev_entities', {
+    characters: [{ characterId: 'char_001', name: '林薇', promptZh: '女侦探', imageUrl: '/media/char_001.png' }],
+    locations: [],
+    items: [],
+  });
   const session = new DirectorAgent({ projectId, clipId: 'c2' });
   try {
     const intent = (session as any).resolveDirectorIntent({
@@ -377,6 +389,17 @@ test('game assembly agent routing, phase evaluation, and post task SOP deduction
     assert.equal(evalWaiting.hasPrd, false);
 
     // 3. 状态机评估：注入 PRD 后为 READY_TO_BUILD
+    store.setArtifact(projectId, 'screenplay_json', {
+      clips: [{ id: 'c1', title: '第一幕' }, { id: 'c2', title: '第二幕' }],
+    });
+    store.setArtifact(projectId, 'lookdev_entities', {
+      characters: [{ characterId: 'char_001', name: '林薇', promptZh: '女侦探', imageUrl: '/media/char_001.png' }],
+      locations: [],
+      items: [],
+    });
+    store.setArtifact(projectId, 'film_spec', {
+      clips: [{ clipId: 'c1', shots: [{ shotId: 's1', videoUrl: '/media/s1.mp4' }] }],
+    });
     store.setArtifact(projectId, 'prd', {
       clips: [{ id: 'c1', title: '第一幕' }, { id: 'c2', title: '第二幕' }],
     });
@@ -427,7 +450,7 @@ test('game assembly agent routing, phase evaluation, and post task SOP deduction
       { toolName: 'game.compile_story', projectId } as any,
       '数据层同步'
     );
-    assert.ok(compilePrompt.includes('action="chat_only"'), 'compile_story 必须引导以 chat_only 自然收官');
+    assert.ok(compilePrompt.includes('reply_only'), 'compile_story 必须引导以 reply_only 自然收官');
 
     // 7. 验证 DirectorAgent 已挂载 game.prd 与 game.assembly 全链路能力
     const specs = (agentViaGame as any).getIntentToolSpecs();
@@ -516,22 +539,23 @@ test('createIntentTools narrows actions without pending proposal and enforces ta
     },
   ];
   const noPending = createIntentTools(specs, false, false)!;
-  const schema = noPending.emit_director_intent.inputSchema;
+  const planSchema = noPending.plan_pipeline.inputSchema;
 
-  // 无待审提案时，禁止选择 modify / approve
-  assert.equal(schema.safeParse({ action: 'modify', reply: '修改' }).success, false);
-  assert.equal(schema.safeParse({ action: 'approve', reply: '同意' }).success, false);
+  // 无待审提案时，不挂载 control_plan，且 plan_pipeline 禁止选择 modify
+  assert.equal(noPending.control_plan, undefined);
+  assert.equal(planSchema.safeParse({ mode: 'modify', title: '修改', description: '修改', reply: '修改' }).success, false);
   // operations 内 tool 必须命中真实枚举值
   assert.equal(
-    schema.safeParse({ action: 'propose', operations: [{ tool: 'film.nonexistent', title: '测试', params: {} }], reply: '测试' }).success,
+    planSchema.safeParse({ mode: 'propose', title: '测试', description: '测试', operations: [{ tool: 'film.nonexistent', title: '测试', params: {} }], reply: '测试' }).success,
     false
   );
-  assert.equal(schema.safeParse({ action: 'propose', operations: [{ tool: 'film.lookdev', title: '角色定妆', params: {} }], description: '批量定妆', reply: '开始定妆' }).success, true);
+  assert.equal(planSchema.safeParse({ mode: 'propose', title: '批量定妆', description: '批量定妆', operations: [{ tool: 'film.lookdev', title: '角色定妆', params: {} }], reply: '开始定妆' }).success, true);
 
-  // 存在待审提案时，开放 modify / approve
+  // 存在待审提案时，挂载 control_plan (approve)，且 plan_pipeline 收窄为 modify
   const withPending = createIntentTools(specs, false, true)!;
-  assert.equal(withPending.emit_director_intent.inputSchema.safeParse({ action: 'approve', reply: '同意' }).success, true);
-  assert.equal(withPending.emit_director_intent.inputSchema.safeParse({ action: 'approve', reply: '同意', operations: [{ tool: 'film.lookdev', title: '定妆', params: {} }] }).success, false);
+  assert.equal(withPending.control_plan.inputSchema.safeParse({ action: 'approve', reply: '同意' }).success, true);
+  assert.equal(withPending.plan_pipeline.inputSchema.safeParse({ mode: 'propose', title: '新提案', description: '新提案', reply: '新提案' }).success, false);
+  assert.equal(withPending.plan_pipeline.inputSchema.safeParse({ mode: 'modify', title: '改提案', description: '改提案', reply: '改提案' }).success, true);
 });
 
 test('AgentRunner silently repairs invalid tool call missing targetTool', async () => {
@@ -794,43 +818,6 @@ test('AgentRunner injects memory-only pending_proposal_context envelope into use
   }
 });
 
-test('ordered plan array compiles to operations + scope with a follow-up checkpoint', () => {
-  const compiled = compilePlan([
-    'planner.screenplay_writer',
-    'film.lookdev',
-    '陈砚',
-    ['film.shot_video'],
-  ]);
-  assert.ok(compiled);
-  // 起点单步派发，中间工序交给编排器按目录补齐
-  assert.deepEqual(compiled.operations, [
-    { tool: 'planner.screenplay_writer', title: 'planner.screenplay_writer', params: {} },
-  ]);
-  assert.equal(compiled.scope.stopAfter, 'film.lookdev');
-  assert.deepEqual(compiled.scope.targetEntities, ['陈砚']);
-  assert.deepEqual(compiled.scope.followUps, ['film.shot_video']);
-
-  const specs = [
-    { toolName: 'planner.screenplay_writer', title: '互动全景剧本', description: '', schema: z.object({}) },
-  ];
-  const intent = DirectorIntentResolver.resolve({
-    args: {
-      action: 'propose',
-      title: '有序计划',
-      description: '从剧本到主角定妆',
-      plan: ['planner.screenplay_writer', 'film.lookdev', '陈砚', ['film.shot_video']],
-      reply: '按计划推进。',
-    },
-    projectId: 'proj_ordered_plan',
-    specs,
-  });
-  assert.ok(intent);
-  assert.equal(intent.planScope?.endTool, 'film.lookdev');
-  assert.equal(intent.planScope?.endPhase, 'lookdev');
-  assert.deepEqual(intent.planScope?.targetEntities, ['陈砚']);
-  assert.deepEqual(intent.planScope?.followUps, ['film.shot_video']);
-});
-
 test('DirectorIntentResolver and buildTrailingPhasePlaceholders honor planScope endPhase and onlyStale', () => {
   const specs = [
     {
@@ -945,23 +932,9 @@ test('DirectorIntentResolver and buildTrailingPhasePlaceholders honor planScope 
       action: 'propose',
       title: '从剧本做到分镜台本',
       operations: [{ tool: 'planner.screenplay_writer', title: '剧本推演', params: { userPrompt: '写悬疑剧本' } }],
-      plannedPhases: [
-        {
-          phaseId: 'phase_planner',
-          phaseTitle: '阶段 1 · 剧本',
-          tools: [{ tool: 'planner.screenplay_writer', label: '全景剧本' }],
-        },
-        {
-          phaseId: 'phase_lookdev',
-          phaseTitle: '阶段 2 · 定妆',
-          tools: [{ tool: 'film.asset_manifest', label: '资产清单' }],
-        },
-        {
-          phaseId: 'phase_storyboard',
-          phaseTitle: '阶段 3 · 台本',
-          tools: [{ tool: 'film.shooting_script', label: '分镜摄制台本', dynamic: true }],
-        },
-      ],
+      planScope: {
+        stopAfter: 'film.shooting_script',
+      },
       reply: '已按要求规划至分镜台本。',
     },
   });
@@ -1798,4 +1771,198 @@ test('restart task with exhausted recovery attempts counts as terminal so plan s
   } finally {
     fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
   }
+});
+
+test('control_plan accepts null-padded planScope and preserves pending checkpoint followUps on redundant approve', () => {
+  const specs = [
+    {
+      toolName: 'planner.screenplay_writer',
+      title: '全景剧本',
+      description: '生成全景剧本',
+      schema: z.object({ projectId: z.string(), userPrompt: z.string().optional() }),
+    },
+  ];
+  const tools = createIntentTools(specs, false, { hasPendingProposal: true })!;
+  const llmNullPaddedApprove = {
+    action: 'approve',
+    reply: '收到确认，开始执行。',
+    planScope: {
+      stopAfter: 'film.lookdev',
+      followUps: null,
+      targetActs: null,
+      targetClipIds: null,
+      targetShotIds: null,
+      targetEntities: null,
+      onlyStale: null,
+    },
+  };
+  assert.equal(tools.control_plan.inputSchema.safeParse(llmNullPaddedApprove).success, true);
+
+  const pendingPhases = buildPlanPhasesPreview('planner.screenplay_writer', 'lookdev');
+  const pendingProposal = {
+    action: 'modify' as const,
+    title: '【修改方案】互动剧本与角色定妆',
+    params: { projectId: 'proj_approve_echo' },
+    operations: [
+      {
+        tool: 'planner.screenplay_writer',
+        title: '全景剧本推演',
+        params: { userPrompt: '中式民间恐怖题材互动影游《纸灯村》' },
+      },
+    ],
+    planScope: {
+      endTool: 'film.asset_manifest',
+      endPhase: 'lookdev' as const,
+      followUps: ['film.lookdev'],
+    },
+    planPhases: pendingPhases,
+    description: '先出互动剧本与资产清单，落盘后自动完成角色定妆',
+  };
+
+  const resolved = DirectorIntentResolver.resolve({
+    args: llmNullPaddedApprove,
+    projectId: '',
+    specs,
+    pendingProposal,
+  });
+
+  assert.ok(resolved);
+  assert.equal(resolved.action, 'approve');
+  assert.deepEqual(resolved.planScope, pendingProposal.planScope);
+  assert.deepEqual(resolved.planPhases, pendingPhases);
+});
+
+test('consumeStreamAndResolveIntent throws AbortError instead of fabricating fallback reply when aborted mid-stream', async () => {
+  const ac = new AbortController();
+  const fakeAgent = {
+    async stream() {
+      ac.abort();
+      return {
+        fullStream: (async function* () {
+          // 模拟 Mastra 在 abortSignal 中止时静默结束 fullStream 而不抛错
+        })(),
+        toolCalls: Promise.resolve([]),
+      };
+    },
+  } as any;
+
+  await assert.rejects(
+    () =>
+      consumeStreamAndResolveIntent({
+        projectId: 'proj_abort_test',
+        sessionId: 'director',
+        agent: fakeAgent,
+        workingMessages: [{ role: 'user', content: '同意' }],
+        tools: { control_plan: {} },
+        isSystemTrigger: false,
+        abortSignal: ac.signal,
+        resolveTurnIntent: () => {
+          throw new Error('should not resolve on abort');
+        },
+        repairInvalidIntentCall: async () => null,
+        pendingNote: '原方案卡片仍在待审',
+      }),
+    (err: any) => err?.name === 'AbortError'
+  );
+});
+
+test('targetEntityKinds filters lookdev deterministically and skips redundant hidden refine checkpoint', () => {
+  const projectId = `test_entity_kinds_${Date.now()}`;
+  const store = ProjectStore.getInstance();
+  try {
+    store.getProject(projectId);
+    // 空项目：带 targetEntityKinds=['character'] 规划到 film.lookdev 时，直接停在 film.lookdev，无需额外检查点
+    const compiled = compileFixedPipelineIntent({
+      projectId,
+      endNode: 'film.lookdev',
+      userPrompt: '中式民间恐怖互动影游',
+      scope: { targetEntityKinds: ['character'] },
+    });
+    assert.ok(compiled);
+    assert.equal(compiled.triggersHiddenRefine, false);
+    assert.equal(compiled.effectiveStopNode, 'film.lookdev');
+    assert.deepEqual(compiled.planScope.targetEntityKinds, ['character']);
+
+    // 清单落盘前若同时带了 targetEntities（如「主角」），必须触发隐藏检查点等清单出炉后再落成真名，绝不绕过
+    const compiledWithEntityRef = compileFixedPipelineIntent({
+      projectId,
+      endNode: 'film.lookdev',
+      userPrompt: '中式民间恐怖互动影游',
+      scope: { targetEntityKinds: ['character'], targetEntities: ['主角'] },
+    });
+    assert.ok(compiledWithEntityRef);
+    assert.equal(compiledWithEntityRef.triggersHiddenRefine, true);
+    assert.equal(compiledWithEntityRef.effectiveStopNode, 'film.asset_manifest');
+    assert.deepEqual(compiledWithEntityRef.planScope.followUps, ['film.lookdev']);
+
+    // 清单落盘后：getPendingLookdevEntities 仅返回角色，不混入场景与道具
+    store.setArtifact(projectId, 'lookdev_entities', {
+      characters: [
+        { characterId: 'char_a', name: '阴阳先生', identity: '外乡阴阳先生/主角', importance: 'primary' },
+        { characterId: 'char_b', name: '喜婆', identity: '纸马村喜婆/冥婚主持者', importance: 'primary' },
+      ],
+      locations: [{ locationId: 'loc_a', name: '纸马村' }],
+      items: [{ itemId: 'item_a', name: '油灯' }],
+    });
+    const charsOnly = getPendingLookdevEntities({ projectId, targetEntityKinds: ['character'] });
+    assert.deepEqual(
+      charsOnly.map((e) => `${e.targetKind}:${e.targetId}`),
+      ['character:char_a', 'character:char_b']
+    );
+  } finally {
+    fs.rmSync(getProjectDir(projectId), { recursive: true, force: true });
+  }
+});
+
+test('persistStreamOutcome does not leak previous lookdev/shot filters or overwrite endPhase backwards on post-plan summary', () => {
+  const savedMessages: any[] = [
+    {
+      id: 'msg_plan_1',
+      role: 'assistant',
+      content: '定妆完成',
+      planSteps: [
+        { stepIndex: 0, taskId: 't_1', tool: 'film.lookdev', title: '定妆', status: 'completed', phaseId: 'phase_lookdev' },
+      ],
+      metadata: {
+        masterPlan: true,
+        planScope: {
+          endTool: 'film.lookdev',
+          endPhase: 'lookdev',
+          targetEntities: ['陈砚'],
+          targetShotIds: ['c1-02'],
+        },
+        planPhases: buildPlanPhasesPreview('film.asset_manifest', 'lookdev'),
+      },
+    },
+  ];
+  const parsed: any = {
+    cleanText: '定妆已全部落盘，下一步方案已生成。',
+    intent: {
+      action: 'propose',
+      title: '分幕分镜推进',
+      operations: [{ tool: 'film.shooting_script', title: '分幕摄制台本', params: { clipId: 'c1' } }],
+      planScope: { endTool: 'film.shot_video', endPhase: 'storyboard' },
+      planPhases: buildPlanPhasesPreview('film.shooting_script', 'storyboard'),
+    },
+  };
+  persistStreamOutcome(
+    parsed,
+    { targetMessageId: 'msg_plan_1', focusTagFields: {}, pendingProposalId: null },
+    {
+      getMessages: () => savedMessages,
+      updateMessage: (id, patch) => {
+        const idx = savedMessages.findIndex((m) => m.id === id);
+        if (idx >= 0) savedMessages[idx] = { ...savedMessages[idx], ...patch };
+      },
+      appendMessage: (rec) => {
+        const item = { id: 'msg_new', createdAt: new Date().toISOString(), ...rec };
+        savedMessages.push(item);
+        return item as any;
+      },
+    }
+  );
+  const nextScope = savedMessages[0].proposal.planScope;
+  assert.equal(nextScope.endPhase, 'storyboard');
+  assert.equal(nextScope.targetEntities, undefined);
+  assert.equal(nextScope.targetShotIds, undefined);
 });

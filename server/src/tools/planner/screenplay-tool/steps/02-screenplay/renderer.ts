@@ -75,6 +75,9 @@ function renderInteractionSection(
   }
 
   // 渲染标准化互动钩子区块
+  if (interaction.idleLoopPrompt?.trim()) {
+    parts.push(`【待机循环】：${interaction.idleLoopPrompt.trim()}`);
+  }
   const nextAct = actNumber + 1;
   if (interaction.isBranching) {
     const timeoutPart = interaction.timeoutSec ? ` | 限时${interaction.timeoutSec}s` : '';
@@ -84,7 +87,8 @@ function renderInteractionSection(
           o.targetType === 'ENDING'
             ? `终局${o.endingTitle || ''}`
             : `第${nextAct}幕`;
-        return `${formatHookRoutePrefix(o.key)}→${dest}`;
+        const req = o.requireStateTag ? `[需${o.requireStateTag}]` : '';
+        return `${formatHookRoutePrefix(o.key)}${req}→${dest}`;
       })
       .join('；');
     parts.push(`### 【互动钩子：分支 ${interaction.kind}${timeoutPart} | ${routeSummary}】`);
@@ -229,6 +233,7 @@ export function parseScreenplayMarkdownToStructured(
 
 export interface ScreenplayClipNode {
   id: string;
+  clipType?: 'mainline' | 'ending';
   title: string;
   narrativeText: string;
   location: string;
@@ -239,6 +244,7 @@ export interface ScreenplayClipNode {
     isBranching: boolean;
     prompt: string;
     timeoutSec: number | null;
+    idleLoopPrompt?: string;
     config?: any;
     outcomes: Array<{
       key: string;
@@ -247,6 +253,7 @@ export interface ScreenplayClipNode {
       targetNodeId?: string;
       targetEndingId?: string;
       stateTag?: string;
+      requireStateTag?: string;
       feedback?: string;
     }>;
   } | null;
@@ -254,11 +261,17 @@ export interface ScreenplayClipNode {
 
 export interface ScreenplayEndingNode {
   id: string;
+  clipType?: 'ending';
   actNumber: number;
   outcomeKey: string;
   title: string;
   endingType: 'TE' | 'HE' | 'BE' | 'NE' | 'SE';
   summary: string;
+  /** 可直接进入分镜与视频渲染管线的完整终局演出正文 */
+  narrativeText?: string;
+  location?: string;
+  characters?: string[];
+  targetDurationSec?: number;
 }
 
 export interface ScreenplayStoryGraph {
@@ -308,10 +321,14 @@ export function buildStructuredScreenplayDocument(
   const interactions = Array.isArray(premise.interactions) ? premise.interactions : [];
   const scriptMarkdown = renderScreenplayMarkdown(premise, content);
 
+  const allCharNames = (premise.characters || []).map((c) => c.name).filter(Boolean);
   const endings: ScreenplayEndingNode[] = [];
   const endingIdMap = new Map<string, string>();
 
   for (const inter of interactions) {
+    const parentAct = sortedOutlines.find((a) => a.actNumber === inter.actNumber);
+    const parentActScript = content.acts.find((a) => a.actNumber === inter.actNumber);
+    const parentLocation = parentActScript?.sceneHeader?.trim() || parentAct?.scenes?.[0] || '核心场景';
     for (const o of inter.outcomes || []) {
       if (o.targetType !== 'ENDING') continue;
       const mapKey = `${inter.actNumber}:${o.key.trim().toUpperCase()}`;
@@ -324,18 +341,24 @@ export function buildStructuredScreenplayDocument(
           e.actNumber === inter.actNumber &&
           e.outcomeKey.trim().toUpperCase() === o.key.trim().toUpperCase()
       );
+      const endingBody = (matched?.narrativeText || o.approachAndCost || '').trim();
+      const endingChars = allCharNames.filter((name) => endingBody.includes(name));
       endings.push({
         id: endingId,
+        clipType: 'ending',
         actNumber: inter.actNumber,
         outcomeKey: o.key,
         title: matched?.endingTitle || o.endingTitle || '专有终局',
         endingType: (matched?.endingType || o.endingType || 'BE') as ScreenplayEndingNode['endingType'],
-        summary: (matched?.narrativeText || o.approachAndCost || '').trim(),
+        summary: endingBody,
+        narrativeText: `【场景：${parentLocation}】\n\n${endingBody}`,
+        location: parentLocation,
+        characters: endingChars.length > 0 ? endingChars : allCharNames,
+        targetDurationSec: 10,
       });
     }
   }
 
-  const allCharNames = (premise.characters || []).map((c) => c.name).filter(Boolean);
   const clips: ScreenplayClipNode[] = sortedOutlines.map((act, idx) => {
     const clipId = `c${act.actNumber}`;
     const nextAct = sortedOutlines[idx + 1];
@@ -350,6 +373,7 @@ export function buildStructuredScreenplayDocument(
 
     return {
       id: clipId,
+      clipType: 'mainline',
       title: act.title,
       narrativeText,
       location,
@@ -361,6 +385,7 @@ export function buildStructuredScreenplayDocument(
             isBranching: inter.isBranching,
             prompt: inter.prompt,
             timeoutSec: inter.timeoutSec ?? null,
+            ...(inter.idleLoopPrompt ? { idleLoopPrompt: inter.idleLoopPrompt } : {}),
             ...(inter.config ? { config: inter.config } : {}),
             outcomes: inter.outcomes.map((o) => {
               const mapKey = `${act.actNumber}:${o.key.trim().toUpperCase()}`;
@@ -371,6 +396,7 @@ export function buildStructuredScreenplayDocument(
                 targetNodeId: o.targetType === 'CONTINUE_MAINLINE' ? nextClipId : undefined,
                 targetEndingId: o.targetType === 'ENDING' ? endingIdMap.get(mapKey) : undefined,
                 stateTag: o.stateTag,
+                ...(o.requireStateTag ? { requireStateTag: o.requireStateTag } : {}),
                 feedback: o.feedback,
               };
             }),

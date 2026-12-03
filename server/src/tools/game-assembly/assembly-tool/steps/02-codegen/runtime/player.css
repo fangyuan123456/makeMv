@@ -56,6 +56,24 @@
   opacity: 0.2;
 }
 
+@keyframes cp-idle-breathe {
+  0%, 100% {
+    transform: scale(1);
+    filter: brightness(0.92);
+  }
+  50% {
+    transform: scale(1.035);
+    filter: brightness(1);
+  }
+}
+
+.cp-root.is-idle-hold .cp-video,
+.cp-root.is-idle-hold .cp-bg-img,
+.cp-root.is-idle-hold .cp-bg {
+  animation: cp-idle-breathe 6s ease-in-out infinite;
+  will-change: transform, filter;
+}
+
 .cp-shade {
   position: absolute;
   inset: 0;
@@ -102,4 +120,258 @@
     font-size: 15px;
     line-height: 1.85;
   }
+}
+
+/* ---- runtime/interactions.js 确定性互动控件样式（支持外部 --ci-* 变量覆写主题） ---- */
+:root {
+  --ci-ink: var(--p, #eef2f7);
+  --ci-accent: var(--a, #f59e0b);
+  --ci-surface: var(--s, rgba(12, 16, 24, 0.86));
+  --ci-danger: var(--d, #ef4444);
+}
+
+.ci-shell {
+  width: min(640px, 92vw);
+  background: var(--ci-surface);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 14px;
+  padding: 20px 22px;
+  color: var(--ci-ink);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  font-family: var(--cp-font);
+}
+
+.ci-prompt {
+  font-size: 16px;
+  line-height: 1.55;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.ci-timer {
+  position: relative;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+
+.ci-timer-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--ci-accent);
+  transition: width 0.08s linear;
+}
+
+.ci-timer-fill.is-urgent {
+  background: var(--ci-danger);
+}
+
+.ci-timer-text {
+  position: absolute;
+  right: 8px;
+  top: -22px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.ci-choices {
+  display: flex;
+  gap: 10px;
+}
+
+.ci-choices-col {
+  flex-direction: column;
+}
+
+.ci-choices-row {
+  flex-direction: row;
+}
+
+.ci-choice-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 12px 15px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ci-ink);
+  font-size: 15px;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.ci-choice-btn:hover:not(:disabled) {
+  border-color: var(--ci-accent);
+  background: rgba(255, 255, 255, 0.12);
+  transform: translateY(-1px);
+}
+
+.ci-choice-btn.is-locked {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.ci-choice-key {
+  min-width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.12);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.ci-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ci-lock-reason {
+  font-size: 12px;
+  color: var(--ci-accent);
+  opacity: 0.9;
+}
+
+.ci-search-status {
+  font-size: 13px;
+  opacity: 0.85;
+  margin-bottom: 10px;
+}
+
+.ci-search-field {
+  position: relative;
+  height: 220px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  --mx: 50%;
+  --my: 50%;
+}
+
+.ci-flashlight-mask {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle 86px at var(--mx) var(--my), transparent 0%, rgba(4, 6, 10, 0.92) 100%);
+}
+
+.ci-hotspot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(16, 22, 32, 0.82);
+  color: var(--ci-ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ci-hotspot.is-found {
+  border-color: var(--ci-accent);
+  box-shadow: 0 0 14px var(--ci-accent);
+  opacity: 0.7;
+}
+
+.ci-hotspot.is-decoy {
+  opacity: 0.45;
+}
+
+.ci-hotspot-img {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.ci-hotspot-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ci-accent);
+}
+
+.ci-meter-wrap,
+.ci-timing-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ci-meter-track,
+.ci-timing-track {
+  position: relative;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.ci-meter-fill {
+  height: 100%;
+  width: 0;
+  background: var(--ci-accent);
+}
+
+.ci-timing-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(245, 158, 11, 0.38);
+  border-left: 2px solid var(--ci-accent);
+  border-right: 2px solid var(--ci-accent);
+}
+
+.ci-timing-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  margin-left: -3px;
+  background: #fff;
+  box-shadow: 0 0 10px #fff;
+}
+
+.ci-action-btn {
+  padding: 13px 20px;
+  border-radius: 10px;
+  border: 1px solid var(--ci-accent);
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--ci-ink);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ci-action-btn.is-active,
+.ci-action-btn.is-pulse {
+  background: var(--ci-accent);
+  color: #111;
+}
+
+.ci-toast {
+  margin-top: 10px;
+  min-height: 20px;
+  font-size: 13px;
+  color: var(--ci-accent);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.ci-toast.is-visible {
+  opacity: 1;
 }

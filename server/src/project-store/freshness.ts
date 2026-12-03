@@ -652,5 +652,5 @@ export function renderProjectStaleSummary(projectId: string): string {
 
   return `### 【当前工程上下游资产脏状态（Stale Data SSOT）】
 ${lines.join('\n')}
-⚠ 刚性纪律：上述资产因上游设定或提示词演进已处于脏状态。当创作者提及或你在复盘中识别到脏数据时，必须直接调用 emit_director_intent(action: "propose", ...) 抛出待审自愈方案卡片供一键批准，严禁仅在正文中反问“需要我为你编排吗”！`;
+⚠ 刚性纪律：上述资产因上游设定或提示词演进已处于脏状态。当创作者提及或你在复盘中识别到脏数据时，必须直接调用 plan_pipeline(mode: "propose", ...) 抛出待审自愈方案卡片供一键批准，严禁仅在正文中反问“需要我为你编排吗”！`;
 }

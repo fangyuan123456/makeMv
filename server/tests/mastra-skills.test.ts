@@ -97,7 +97,7 @@ async function runMastraSkillsTest() {
   });
   const tools = (agent as any).buildDefaultTools();
   assert.ok(tools, 'Agent 工具集存在');
-  assert.ok(tools.emit_director_intent, '包含 emit_director_intent');
+  assert.ok(tools.reply_only && tools.plan_pipeline, '包含拆分后的 reply_only 与 plan_pipeline 意图工具');
   assert.ok(tools.skill, '包含 Mastra 原生 skill 工具');
   assert.ok(tools.skill_search, '包含 Mastra 原生 skill_search 工具');
   assert.ok(tools.skill_read, '包含 Mastra 原生 skill_read 工具');

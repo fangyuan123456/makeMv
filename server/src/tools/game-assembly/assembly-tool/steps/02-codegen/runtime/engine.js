@@ -200,6 +200,81 @@ export class StoryEngine {
     return true;
   }
 
+  applyStateTag(tagExpr, idempotencyKey) {
+    if (!tagExpr || !String(tagExpr).trim()) return false;
+    const tokens = String(tagExpr)
+      .split(/[,，&\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const add = {};
+    const set = {};
+    for (const token of tokens) {
+      if (token.startsWith('-') || token.startsWith('!')) {
+        const key = token.slice(1).trim();
+        if (key) set[key] = 0;
+      } else {
+        const key = token.replace(/^\+/, '').trim();
+        if (key) add[key] = 1;
+      }
+    }
+    const change = {};
+    if (Object.keys(add).length > 0) change.add = add;
+    if (Object.keys(set).length > 0) change.set = set;
+    if (!change.add && !change.set) return false;
+    return this.applyStateChange(change, idempotencyKey);
+  }
+
+  _parseTagRequirements(tagExpr) {
+    if (!tagExpr || !String(tagExpr).trim()) return [];
+    return String(tagExpr)
+      .split(/[,，&\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .map((token) => {
+        const negate = token.startsWith('-') || token.startsWith('!');
+        const key = token.replace(/^[+!-]/, '').trim();
+        return { key, negate };
+      })
+      .filter((item) => Boolean(item.key));
+  }
+
+  hasStateTag(tagExpr) {
+    const reqs = this._parseTagRequirements(tagExpr);
+    if (reqs.length === 0) return true;
+    return reqs.every(({ key, negate }) => {
+      const val = this.state[key];
+      const active = typeof val === 'number' ? val > 0 : Boolean(val);
+      return negate ? !active : active;
+    });
+  }
+
+  isOutcomeUnlocked(outcome) {
+    if (!outcome || !outcome.requireStateTag) return true;
+    return this.hasStateTag(outcome.requireStateTag);
+  }
+
+  getOutcomeLockReason(outcome) {
+    if (!outcome || !outcome.requireStateTag || this.isOutcomeUnlocked(outcome)) return '';
+    const reqs = this._parseTagRequirements(outcome.requireStateTag);
+    const labels = reqs.map(({ key, negate }) => {
+      const name = this.stateSchema?.[key]?.label || key;
+      return negate ? `未触发「${name}」` : `「${name}」`;
+    });
+    return labels.length > 0 ? `需先具备 ${labels.join('、')}` : '未满足解锁条件';
+  }
+
+  evaluateOutcomes(interaction) {
+    const outcomes = Array.isArray(interaction?.outcomes) ? interaction.outcomes : [];
+    return outcomes.map((o) => {
+      const unlocked = this.isOutcomeUnlocked(o);
+      return {
+        ...o,
+        unlocked,
+        lockedReason: unlocked ? '' : this.getOutcomeLockReason(o),
+      };
+    });
+  }
+
   getHudItems() {
     const keys = new Set([
       ...Object.keys(this.stateSchema || {}),
@@ -239,12 +314,21 @@ export class StoryEngine {
   }
 
   resolveOutcome(clip, interaction, outcomeKey) {
-    this.clearCountdown();
     const outcomes = Array.isArray(interaction?.outcomes) ? interaction.outcomes : [];
     const matched =
       outcomes.find((o) => String(o.key) === String(outcomeKey)) ||
       outcomes.find((o) => String(o.key).toUpperCase() === 'FAIL') ||
       outcomes[0];
+
+    if (matched && !this.isOutcomeUnlocked(matched)) {
+      return {
+        type: 'locked',
+        outcome: matched,
+        lockedReason: this.getOutcomeLockReason(matched),
+      };
+    }
+
+    this.clearCountdown();
 
     if (!matched) {
       if (clip?.next) {

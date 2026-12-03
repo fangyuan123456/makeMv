@@ -22,6 +22,9 @@ import {
 } from '../../project-store/shot-frame-versions.js';
 import { recordShotPromptUpdated, recordStoryboardUpdated } from '../../project-store/freshness.js';
 import { atomicWriteJsonSync } from '../../utils/atomicFile.js';
+import { normalizeAtMentionsToBraces } from '../../utils/entity-mention.js';
+import { MediaResolver } from '../../media/MediaResolver.js';
+import { extractVideoFrameAtTime } from '../../media/video-frame-extractor.js';
 import { sendError } from '../helpers.js';
 
 const store = ProjectStore.getInstance();
@@ -169,7 +172,7 @@ export const updateShotPrompt = (req: Request, res: Response) => {
     const {
       shotId,
       frame: rawFrame,
-      prompt,
+      prompt: rawPrompt,
       cameraDirective,
       colorDirective,
       poseDirective,
@@ -178,9 +181,14 @@ export const updateShotPrompt = (req: Request, res: Response) => {
       focusDirective,
       continuityMode,
     } = req.body || {};
-    if (!shotId || typeof prompt !== 'string') {
+    if (!shotId || typeof rawPrompt !== 'string') {
       return sendError(res, 400, '缺少必要参数: shotId, prompt');
     }
+    // 服务端边界兜底：外部若仍提交 @实体名，统一规约为全链路规范的 {实体名}
+    const prompt = normalizeAtMentionsToBraces(
+      rawPrompt,
+      store.getArtifact<any>(projectId, 'lookdev_entities')
+    );
     const located = locateShot(projectId, shotId);
     if (!located) return sendError(res, 404, `未在分镜中找到镜头 [${shotId}]`);
 
@@ -360,6 +368,16 @@ export const updateShootingScript = async (req: Request, res: Response) => {
 
     const filmSpec = store.getArtifact<any>(projectId, 'film_spec') || { clips: [] };
     filmSpec.clips = Array.isArray(filmSpec.clips) ? filmSpec.clips : [];
+
+    // 服务端边界兜底：台本动作描述里若仍携带 @实体名，统一规约为全链路规范的 {实体名}
+    if (Array.isArray(shootingScript.actionBeats)) {
+      const lookdevEntities = store.getArtifact<any>(projectId, 'lookdev_entities');
+      for (const beat of shootingScript.actionBeats) {
+        if (typeof beat?.actionDescription === 'string') {
+          beat.actionDescription = normalizeAtMentionsToBraces(beat.actionDescription, lookdevEntities);
+        }
+      }
+    }
     let targetClip = filmSpec.clips.find((c: any) => c.clipId === clipId || c.sourceNodeId === clipId);
     if (!targetClip) {
       targetClip = { clipId, title: shootingScript.clipTitle || clipId, shots: [] };
@@ -421,5 +439,68 @@ export const updateShootingScript = async (req: Request, res: Response) => {
     res.json({ success: true, shootingScript: targetClip.shootingScript, shots: targetClip.shots });
   } catch (err: any) {
     sendError(res, 500, `更新摄制台本失败: ${err.message}`);
+  }
+};
+
+/** POST /api/projects/:id/shots/capture-continuity-frame */
+export const captureShotContinuityFrame = (req: Request, res: Response) => {
+  try {
+    const projectId = req.params.id;
+    const { shotId, timeSec, videoUrl, clear } = req.body || {};
+    if (!shotId) {
+      return sendError(res, 400, '缺少必要参数: shotId');
+    }
+
+    const located = locateShot(projectId, shotId);
+    if (!located) return sendError(res, 404, `未在分镜中找到镜头 [${shotId}]`);
+
+    if (clear === true) {
+      delete located.shot.customContinuityFrameUrl;
+      persistClips(projectId, located.clips);
+      return res.json({
+        success: true,
+        shotId,
+        customContinuityFrameUrl: null,
+      });
+    }
+
+    if (typeof timeSec !== 'number' || !Number.isFinite(timeSec) || timeSec < 0) {
+      return sendError(res, 400, '缺少合法参数: timeSec');
+    }
+
+    const targetVideoUrl = String(videoUrl || located.shot.videoUrl || '').split('?')[0].trim();
+    if (!targetVideoUrl) {
+      return sendError(res, 400, '未指定有效的来源视频地址');
+    }
+
+    const resolved = MediaResolver.resolveDiskPath(targetVideoUrl, projectId);
+    if (!resolved.isValid || !resolved.diskPath) {
+      return sendError(res, 400, `无法解析视频本地路径: ${targetVideoUrl}`);
+    }
+
+    const projectDir = store.getProjectDir(projectId);
+    const frameFileName = `${shotId}_custom_continuity_frame.png`;
+    const outputImagePath = path.join(projectDir, 'keyframes', frameFileName);
+    const ok = extractVideoFrameAtTime({
+      videoPath: resolved.diskPath,
+      outputImagePath,
+      timeSec,
+    });
+    if (!ok) {
+      return sendError(res, 500, 'ffmpeg 截取指定时刻帧失败');
+    }
+
+    const customUrl = `/media/${projectId}/keyframes/${frameFileName}?v=${Date.now()}`;
+    located.shot.customContinuityFrameUrl = customUrl;
+    persistClips(projectId, located.clips);
+
+    res.json({
+      success: true,
+      shotId,
+      timeSec,
+      customContinuityFrameUrl: customUrl,
+    });
+  } catch (err: any) {
+    sendError(res, 500, `定格接戏帧失败: ${err.message}`);
   }
 };

@@ -15,7 +15,8 @@ interface ShotCanvasCardProps {
   node: CanvasShotNode;
   entities?: any;
   isSelected?: boolean;
-  isExtractingPrompt?: boolean;
+  /** 当前镜头正在运行中的任务状态文案（仅在 status === 'running' 且已解锁时传入） */
+  runningTaskStatus?: { title: string; subtitle: string } | null;
   onSelect?: () => void;
   onOpenDrillDown?: (node: CanvasShotNode) => void;
 }
@@ -24,7 +25,7 @@ export const ShotCanvasCard: React.FC<ShotCanvasCardProps> = ({
   node,
   entities,
   isSelected,
-  isExtractingPrompt,
+  runningTaskStatus,
   onSelect,
   onOpenDrillDown,
 }) => {
@@ -35,6 +36,7 @@ export const ShotCanvasCard: React.FC<ShotCanvasCardProps> = ({
   const hasVideo = Boolean(node.videoUrl);
   const hasKeyframe = Boolean(node.keyframeUrl);
   const isUnlocked = node.isUnlocked !== false;
+  const activeRunning = isUnlocked ? runningTaskStatus : null;
 
   const handleMouseEnter = () => {
     setIsHovered(true);
@@ -62,12 +64,12 @@ export const ShotCanvasCard: React.FC<ShotCanvasCardProps> = ({
         transform: `translate(${node.position.x}px, ${node.position.y}px)`,
         width: node.size?.w || 260,
       }}
-      className={`absolute select-none bg-white rounded-2xl border transition-all duration-200 cursor-move shadow-[0_4px_20px_-4px_rgba(15,23,42,0.08)] hover:shadow-[0_10px_30px_-6px_rgba(15,23,42,0.14)] overflow-hidden ${
+      className={`absolute select-none bg-white rounded-2xl border transition-all duration-200 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.08)] hover:shadow-[0_10px_30px_-6px_rgba(15,23,42,0.14)] overflow-hidden ${
         isSelected
-          ? 'border-indigo-500 ring-4 ring-indigo-500/15 z-30'
+          ? 'cursor-pointer border-indigo-500 ring-4 ring-indigo-500/15 z-30'
           : isUnlocked
-            ? 'border-slate-200/90 z-10 hover:border-indigo-300'
-            : 'border-slate-200/60 z-10 opacity-60 bg-slate-50'
+            ? 'cursor-pointer border-slate-200/90 z-10 hover:border-indigo-300'
+            : 'cursor-default border-slate-200/60 z-10 opacity-60 bg-slate-50'
       }`}
     >
       {/* 左右连接桩端点 (Port Anchors 对齐 16:9 视听窗口正中) */}
@@ -142,24 +144,24 @@ export const ShotCanvasCard: React.FC<ShotCanvasCardProps> = ({
             playsInline
             className="w-full h-full object-cover"
           />
-        ) : isExtractingPrompt ? (
+        ) : activeRunning ? (
           <div className="flex flex-col items-center justify-center space-y-1.5 text-indigo-600 p-3 text-center animate-pulse">
             <span className="w-5 h-5 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin mb-1" />
-            <span className="text-[11px] font-bold text-indigo-700">推演动态提示词中...</span>
-            <span className="text-[9px] text-slate-400">正在生成视频动作与运镜词</span>
+            <span className="text-[11px] font-bold text-indigo-700">{activeRunning.title}</span>
+            <span className="text-[9px] text-slate-400">{activeRunning.subtitle}</span>
           </div>
-        ) : (
+        ) : isUnlocked ? (
           <div className="flex flex-col items-center justify-center space-y-1.5 text-slate-400 p-3 text-center">
             <span className="text-2xl opacity-70">🎬</span>
             <span className="text-[11px] font-semibold text-slate-500">待生成演绎片段</span>
             <span className="text-[9px] text-slate-400">双击打开播映与生成</span>
           </div>
-        )}
+        ) : null}
 
-        {isExtractingPrompt && (hasVideo || hasKeyframe) && (
+        {activeRunning && (hasVideo || hasKeyframe) && (
           <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center space-y-1.5 text-indigo-600 p-3 text-center">
             <span className="w-5 h-5 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin" />
-            <span className="text-[11px] font-bold text-indigo-700">推演动态提示词中...</span>
+            <span className="text-[11px] font-bold text-indigo-700">{activeRunning.title}</span>
           </div>
         )}
 

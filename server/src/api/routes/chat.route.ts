@@ -10,11 +10,13 @@ import path from 'node:path';
 import { Router } from 'express';
 import { DirectorAgent } from '../../director/director.js';
 import { AgentSessionStore } from '../../director/session/session-store.js';
+import { restoreTurnSnapshot } from '../../director/session/snapshot.js';
 import { dispatchApprovedIntent } from '../../director/plan/plan-orchestrator.js';
 import { recoverPendingSummaries } from '../../director/session/summary-runner.js';
 import { recoverPendingCheckpoints } from '../../director/plan/checkpoint-runner.js';
 import type { ChatImageAttachment } from '../../director/types.js';
 import { ProjectStore } from '../../project-store/ProjectStore.js';
+import { normalizeAtMentionsToBraces } from '../../utils/entity-mention.js';
 import { MediaResolver } from '../../media/MediaResolver.js';
 import { sendSuccess, sendError } from '../helpers.js';
 
@@ -144,7 +146,11 @@ async function streamSessionHandler(req: any, res: any, targetSessionId: string)
   if (!cleanMessage && validAttachments.length === 0) {
     return sendError(res, 400, '缺少有效消息文本或图片附件');
   }
-  const effectiveMessage = cleanMessage || '请查看我发送的图片，结合当前制片阶段给出你的专业观察与建议。';
+  const rawEffectiveMessage = cleanMessage || '请查看我发送的图片，结合当前制片阶段给出你的专业观察与建议。';
+  const effectiveMessage = normalizeAtMentionsToBraces(
+    rawEffectiveMessage,
+    ProjectStore.getInstance().getArtifact<any>(projectId, 'lookdev_entities')
+  );
 
   // 设置 SSE 响应头
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -210,4 +216,25 @@ async function streamSessionHandler(req: any, res: any, targetSessionId: string)
  */
 chatRouter.post('/sessions/:sessionId/stream', async (req, res) => {
   await streamSessionHandler(req, res, req.params.sessionId);
+});
+
+/**
+ * 5. 一键撤回到指定用户消息之前（Undo to this point）
+ * POST /api/chat/sessions/:sessionId/undo
+ * Body: { projectId: string, messageId: string }
+ */
+chatRouter.post('/sessions/:sessionId/undo', async (req, res) => {
+  try {
+    const { projectId, messageId } = req.body || {};
+    if (!projectId || typeof projectId !== 'string') {
+      return sendError(res, 400, '缺少有效参数: projectId');
+    }
+    if (!messageId || typeof messageId !== 'string') {
+      return sendError(res, 400, '缺少有效参数: messageId');
+    }
+    const result = await restoreTurnSnapshot(projectId, req.params.sessionId, messageId);
+    sendSuccess(res, result);
+  } catch (err: any) {
+    sendError(res, 500, err?.message || '撤回失败');
+  }
 });
