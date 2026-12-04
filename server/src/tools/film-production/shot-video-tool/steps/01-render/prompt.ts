@@ -10,8 +10,17 @@
 import type { CinematicShotOrder } from '../../../../../project-store/contracts/film-production/film-spec.js';
 
 export interface Ref2VEntityPool {
+  artStyle?: string;
   characters?: Array<{ characterId?: string; id?: string; name?: string; imageUrl?: string; referenceImageUrl?: string }>;
-  locations?: Array<{ locationId?: string; id?: string; name?: string; imageUrl?: string; referenceImageUrl?: string }>;
+  locations?: Array<{
+    locationId?: string;
+    id?: string;
+    name?: string;
+    imageUrl?: string;
+    referenceImageUrl?: string;
+    atmosphere?: string;
+    promptZh?: string;
+  }>;
   items?: Array<{ itemId?: string; id?: string; name?: string; imageUrl?: string; referenceImageUrl?: string }>;
 }
 
@@ -22,11 +31,11 @@ export interface ContinuitySceneRef {
 }
 
 /**
- * 统一解析镜头发往 H3 Ref2V 时的同场景接戏参考帧（供编译层与动态推演视觉感知层共同复用）。
- * 优先级：创作者手选接戏帧 > linked 紧接前序末帧/全景帧 > auto 回溯同场景最近非特写帧。
- * continuityMode === 'detached' 或跨场景时返回 null。
+ * 统一解析镜头发往 H3 Ref2V 时的同场景接戏参考帧。
+ * 优先级：创作者手选接戏帧（customContinuityFrameUrl） > linked 紧接前序末帧/全景帧 > auto 回溯同场景最近非特写帧。
+ * continuityMode === 'detached'（含点「重置成场景图」）或跨场景时返回 null，使用场景母本图。
  */
-export function resolveContinuitySceneRef(params: {
+export function resolveContinuitySceneRef(_params: {
   targetShot: {
     locationId?: string;
     continuityMode?: string;
@@ -40,56 +49,7 @@ export function resolveContinuitySceneRef(params: {
     locationId?: string;
   }>;
 }): ContinuitySceneRef | null {
-  const { targetShot, prevShots = [] } = params;
-  const continuityMode = targetShot.continuityMode || 'auto';
-  if (continuityMode === 'detached') return null;
-
-  if (targetShot.customContinuityFrameUrl) {
-    return {
-      imageUrl: targetShot.customContinuityFrameUrl,
-      kind: 'custom',
-      legend:
-        continuityMode === 'linked'
-          ? '为创作者指定的连续起幅与空间环境参考（严格延续该帧的机位、构图与人物姿态）'
-          : '为创作者选定的同场景空间与光影接戏参考（替代空场景母本，具体景别、机位与人物最新动作按本段正文构图）',
-    };
-  }
-
-  if (prevShots.length === 0) return null;
-
-  if (continuityMode === 'linked') {
-    const immediate = prevShots[prevShots.length - 1];
-    const isSameScene =
-      !targetShot.locationId || !immediate?.locationId || targetShot.locationId === immediate.locationId;
-    const linkedFrame = immediate?.videoWideFrameUrl || immediate?.videoLastFrameUrl;
-    if (linkedFrame && isSameScene) {
-      return {
-        imageUrl: linkedFrame,
-        kind: 'linked',
-        legend: '为紧接前序的连续起幅与空间环境参考（严格延续最后一帧的机位、构图与人物姿态）',
-      };
-    }
-    return null;
-  }
-
-  for (let i = prevShots.length - 1; i >= 0; i--) {
-    const cand = prevShots[i];
-    const isSameScene =
-      !targetShot.locationId || !cand?.locationId || targetShot.locationId === cand.locationId;
-    if (!isSameScene) break;
-    const usableFrame = cand.videoWideFrameUrl
-      ? cand.videoWideFrameUrl
-      : cand.videoLastFrameUrl && !isTightOrOtsFrame(cand.videoPrompt)
-      ? cand.videoLastFrameUrl
-      : undefined;
-    if (!usableFrame) continue;
-    return {
-      imageUrl: usableFrame,
-      kind: 'history',
-      legend: '为同场景前序空间与光影参考（替代空场景母本，具体景别、机位与人物最新动作严格按本段正文重新构图）',
-    };
-  }
-
+  // Ref2V ref_images 仅传入纯净「角色 / 道具 / 场景」定妆图，不再向视频槽位塞入前序视频截图
   return null;
 }
 
@@ -220,14 +180,15 @@ export function compileRef2VVideoPrompt(params: {
   };
   const bindLocation = (loc: any) => {
     if (!loc?.name) return;
+    const locName = loc.name.trim();
     const picIdx = pushRef(
       loc.imageUrl || loc.referenceImageUrl,
-      `为场景[${loc.name}]空间美术参考（参考图不是成品构图，需按本镜机位重新构筑视角与比例）`
+      `为场景[${locName}]空间与陈设基准`
     );
     if (picIdx > 0) {
-      nameToBinding.set(loc.name.trim(), { kind: 'location', picIdx });
+      nameToBinding.set(locName, { kind: 'location', picIdx });
       if (!matchedLocName) {
-        matchedLocName = loc.name.trim();
+        matchedLocName = locName;
         matchedLocPicIndex = picIdx;
       }
     }
@@ -247,18 +208,7 @@ export function compileRef2VVideoPrompt(params: {
     pushRef(referenceImageUrl, '为起始构图与站位参考');
   }
 
-  // 1. 先判定接戏环境参考帧（优先级：创作者手动选定接戏帧 > 同场景前序全景/非特写尾帧；命中时替代空场景母本图）
-  let hasContinuitySceneRef = false;
-  const continuityRef = resolveContinuitySceneRef({ targetShot, prevShots });
-  if (continuityRef) {
-    const picIdx = pushRef(continuityRef.imageUrl, continuityRef.legend);
-    if (picIdx > 0) {
-      hasContinuitySceneRef = true;
-      matchedLocPicIndex = picIdx;
-    }
-  }
-
-  // 2. 构建精确查找表（同一名字按 道具 > 角色 > 场景 精确全名匹配）
+  // 1. 构建精确查找表（同一名字按 道具 > 角色 > 场景 精确全名匹配）
   const exactByName = new Map<string, { kind: BoundEntityKind; entity: any }>();
   for (const loc of locList) {
     const n = loc.name?.trim();
@@ -273,7 +223,17 @@ export function compileRef2VVideoPrompt(params: {
     if (n) exactByName.set(n, { kind: 'item', entity: it });
   }
 
-  // 3. 严格精确解析正文中的 {实体名} 标记（不进行无 {} 时的纯文本扫描，杜绝空镜/台词/子词误绑图）
+  // 2. 严格精确解析正文中的 {实体名} 标记（不进行无 {} 时的纯文本扫描，杜绝空镜/台词/子词误绑图）
+  // 多机位提示词中，道具仅在实际出镜的 `[机位...]` 正文里出现 `{道具名}` 时才绑参考图，
+  // 避免仅在「人物站位」带过的静态佩戴道具被强行塞入 ref_images 后在背影镜头里贴错手腕。
+  const firstBeatIdx = rawMotion.search(/\[机位[^\]]*\]/);
+  const beatOnlyTokens =
+    firstBeatIdx >= 0
+      ? new Set(
+          Array.from(rawMotion.slice(firstBeatIdx).matchAll(/\{([^{}\n]+)\}/g)).map((m) => m[1].trim())
+        )
+      : null;
+
   const braceMatches = Array.from(rawMotion.matchAll(/\{([^{}\n]+)\}/g));
   for (const m of braceMatches) {
     const token = m[1].trim();
@@ -282,20 +242,30 @@ export function compileRef2VVideoPrompt(params: {
     if (found.kind === 'character') {
       bindCharacter(found.entity);
     } else if (found.kind === 'location') {
-      if (hasContinuitySceneRef) {
-        // 已用同场景前序尾帧替代空场景母本，仅记录场景名供 sceneAnchor 指向前序尾帧
-        if (!matchedLocName && found.entity?.name) {
-          matchedLocName = found.entity.name.trim();
-        }
-      } else {
-        bindLocation(found.entity);
-      }
-    } else {
+      bindLocation(found.entity);
+    } else if (!beatOnlyTokens || beatOnlyTokens.has(token)) {
       bindItem(found.entity);
     }
   }
 
-  // 5. 编译发往 ComfyUI H3 Ref2V 的硬件正文：剥离 {}；若道具/场景名含其他角色子词，直接替换为 <Picture N> 断绝词元串味
+  // 2.5 场景定妆兜底：镜头明确归属场景（locationId/location）且正文包含全景/中景/室内/站位描写但漏写 {场景名} 全称时，
+  //     始终自动补绑场景定妆图保底全屋空间结构（绝不被接戏帧顶掉）
+  if (matchedLocPicIndex === 0 && (targetShot.locationId || targetShot.location)) {
+    const hasWideOrEnvContext = /(?:空间站位|人物站位|大远景|远景|大全景|全景|中景|背景|全屋|屋内|室内)/i.test(rawMotion);
+    if (hasWideOrEnvContext) {
+      const fallbackLoc = locList.find(
+        (l: any) =>
+          (targetShot.locationId &&
+            (l.locationId === targetShot.locationId || l.id === targetShot.locationId)) ||
+          (targetShot.location && l.name?.trim() === targetShot.location.trim())
+      );
+      if (fallbackLoc) {
+        bindLocation(fallbackLoc);
+      }
+    }
+  }
+
+  // 3. 编译发往 ComfyUI H3 Ref2V 的硬件正文：剥离 {}；若道具/场景名含其他角色子词，直接替换为 <Picture N> 断绝词元串味
   const boundCharNames = Array.from(nameToBinding.entries())
     .filter(([, b]) => b.kind === 'character')
     .map(([name]) => name);
@@ -314,11 +284,8 @@ export function compileRef2VVideoPrompt(params: {
   });
 
   const baseHardwarePrompt = formatVideoMotionPrompt(compiledBody, false, undefined, true);
-  const sceneAnchor =
-    matchedLocName && matchedLocPicIndex > 0
-      ? `场景空间：画面发生于${matchedLocName}（空间美术参考 <Picture ${matchedLocPicIndex}>）。\n`
-      : '';
-  const hardwarePrompt = `${ref2vLegend.join('；')}。\n${sceneAnchor}${baseHardwarePrompt}`;
+  const legendLine = ref2vLegend.length > 0 ? `${ref2vLegend.join('；')}。\n` : '';
+  const hardwarePrompt = `${legendLine}${baseHardwarePrompt}`;
 
   return {
     ref2vUrls,

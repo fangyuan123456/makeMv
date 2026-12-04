@@ -12,6 +12,7 @@ export interface WorkflowRunContext {
   runId: string;
   lane: ExecutionLane;
   idempotencyKey?: string;
+  mediaResumeRunId?: string;
   abortSignal?: AbortSignal;
 }
 

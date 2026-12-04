@@ -22,6 +22,7 @@ import {
 import type { IImageProvider, ImageGenerationOptions } from '../src/media/providers/ImageProvider.js';
 import { imageGenerateTool, videoGenerateTool } from '../src/tools/index.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
+import { withRunContext } from '../src/utils/run-context.js';
 
 const TEST_PROJ_ID = `test_media_${Date.now()}`;
 
@@ -251,6 +252,217 @@ test('MediaDownloader 保留多级相对子目录 (assets/entities 与 assets/sc
     await assert.rejects(
       () => downloader.downloadToProject(TEST_PROJ_ID, 'http://offline-stub.local/bad.png', 'assets/../secret', 'bad.png'),
       /非法子目录路径穿越/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ComfyUI 重启续查：服务端重启后命中旧 prompt_id 已完成视频，零重复提交直接认领产物', async () => {
+  const originalFetch = globalThis.fetch;
+  const baseUrl = 'http://comfy-resume-test.local';
+  const origTaskId = `task_resume_done_${Date.now()}`;
+  let promptSubmitCount = 0;
+  let uploadCount = 0;
+  let historyFinished = false;
+
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url === 'http://offline-stub.local/ref.png') {
+      return new Response(Buffer.from([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      });
+    }
+    if (url === `${baseUrl}/upload/image`) {
+      uploadCount++;
+      return new Response(JSON.stringify({ name: 'ref.png' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === `${baseUrl}/prompt` && init?.method === 'POST') {
+      promptSubmitCount++;
+      return new Response(JSON.stringify({ prompt_id: 'pid_done_001' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === `${baseUrl}/history/pid_done_001`) {
+      if (!historyFinished) {
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          pid_done_001: {
+            status: { status_str: 'success' },
+            outputs: {
+              '99': {
+                videos: [{ filename: 'recovered_clip.mp4', subfolder: 'video', type: 'output' }],
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === `${baseUrl}/queue`) {
+      return new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const provider = new ComfyUIMediaProvider(baseUrl);
+    const abortCtrl = new AbortController();
+
+    // 1. 首次执行：提交 prompt 后在轮询阶段模拟服务端重启中断
+    setTimeout(() => abortCtrl.abort(), 50);
+    await assert.rejects(
+      () =>
+        withRunContext(
+          { projectId: TEST_PROJ_ID, runId: origTaskId, lane: 'interactive', abortSignal: abortCtrl.signal },
+          () =>
+            provider.generateVideo('测试重启续查视频提示词', {
+              referenceImageUrls: ['http://offline-stub.local/ref.png'],
+              duration: 5,
+            })
+        ),
+      /取消/
+    );
+    assert.equal(promptSubmitCount, 1);
+    assert.equal(uploadCount, 1);
+
+    // 2. ComfyUI 后台已完成渲染；新任务携带 mediaResumeRunId 恢复执行
+    historyFinished = true;
+    const resumedUrl = await withRunContext(
+      {
+        projectId: TEST_PROJ_ID,
+        runId: `${origTaskId}_retry_1`,
+        mediaResumeRunId: origTaskId,
+        lane: 'interactive',
+      },
+      () =>
+        provider.generateVideo('测试重启续查视频提示词', {
+          referenceImageUrls: ['http://offline-stub.local/ref.png'],
+          duration: 5,
+        })
+    );
+
+    assert.equal(promptSubmitCount, 1, '命中已完成 prompt_id 不得重复提交 POST /prompt');
+    assert.equal(uploadCount, 1, '命中已完成 prompt_id 不得重复上传参考图');
+    assert.equal(
+      resumedUrl,
+      `${baseUrl}/view?filename=recovered_clip.mp4&subfolder=video&type=output`
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ComfyUI 重启续查兜底：旧 prompt_id 不在队列与历史中时自动清理账本并重新提交', async () => {
+  const originalFetch = globalThis.fetch;
+  const baseUrl = 'http://comfy-stale-test.local';
+  const origTaskId = `task_resume_stale_${Date.now()}`;
+  let promptSubmitCount = 0;
+
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url === 'http://offline-stub.local/ref2.png') {
+      return new Response(Buffer.from([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      });
+    }
+    if (url === `${baseUrl}/upload/image`) {
+      return new Response(JSON.stringify({ name: 'ref2.png' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === `${baseUrl}/prompt` && init?.method === 'POST') {
+      promptSubmitCount++;
+      const pid = promptSubmitCount === 1 ? 'pid_stale_001' : 'pid_fresh_002';
+      return new Response(JSON.stringify({ prompt_id: pid }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === `${baseUrl}/history/pid_stale_001`) {
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === `${baseUrl}/history/pid_fresh_002`) {
+      return new Response(
+        JSON.stringify({
+          pid_fresh_002: {
+            status: { status_str: 'success' },
+            outputs: {
+              '99': {
+                videos: [{ filename: 'fresh_clip.mp4', subfolder: 'video', type: 'output' }],
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === `${baseUrl}/queue`) {
+      // ComfyUI 已重启，队列为空
+      return new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const provider = new ComfyUIMediaProvider(baseUrl);
+    const abortCtrl = new AbortController();
+
+    setTimeout(() => abortCtrl.abort(), 50);
+    await assert.rejects(
+      () =>
+        withRunContext(
+          { projectId: TEST_PROJ_ID, runId: origTaskId, lane: 'interactive', abortSignal: abortCtrl.signal },
+          () =>
+            provider.generateVideo('测试陈旧账本兜底提示词', {
+              referenceImageUrls: ['http://offline-stub.local/ref2.png'],
+              duration: 5,
+            })
+        ),
+      /取消/
+    );
+    assert.equal(promptSubmitCount, 1);
+
+    // ComfyUI 自身重启导致 pid_stale_001 丢失，续查应自动重提
+    const freshUrl = await withRunContext(
+      {
+        projectId: TEST_PROJ_ID,
+        runId: `${origTaskId}_retry_1`,
+        mediaResumeRunId: origTaskId,
+        lane: 'interactive',
+      },
+      () =>
+        provider.generateVideo('测试陈旧账本兜底提示词', {
+          referenceImageUrls: ['http://offline-stub.local/ref2.png'],
+          duration: 5,
+        })
+    );
+
+    assert.equal(promptSubmitCount, 2, '旧 prompt_id 消失后应自动重新提交一次 POST /prompt');
+    assert.equal(
+      freshUrl,
+      `${baseUrl}/view?filename=fresh_clip.mp4&subfolder=video&type=output`
     );
   } finally {
     globalThis.fetch = originalFetch;

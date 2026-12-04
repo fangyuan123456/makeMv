@@ -120,15 +120,6 @@ export const ShotCanvasCard: React.FC<ShotCanvasCardProps> = ({
             <span>场景转换</span>
           </div>
         )}
-        {/* 时空连贯继承角标 */}
-        {node.continuityMode === 'linked' && (
-          <div
-            className="absolute top-2 right-2 z-10 px-1.5 py-0.5 rounded-lg bg-emerald-600/95 backdrop-blur-xs text-[9px] font-bold text-white shadow-2xs border border-emerald-400/30"
-            title="当前镜头承接前序尾帧光影与动作"
-          >
-            🔗 继承尾帧
-          </div>
-        )}
         {hasKeyframe ? (
           <img
             src={node.keyframeUrl}

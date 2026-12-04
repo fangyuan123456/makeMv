@@ -27,7 +27,6 @@ import {
   fetchStoryboardCanvas,
   saveStoryboardCanvas,
   selectCanvasCandidate,
-  updateShotContinuity,
 } from '../../../lib/api.js';
 
 interface StoryboardCanvasProps {
@@ -502,36 +501,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   };
 
   // 切换镜头间前序尾帧视听连续性模式（auto 智能决策 ➔ linked 强制连贯 ➔ detached 独立机位）
-  const handleToggleContinuity = async (targetNode: CanvasShotNode) => {
-    if (!targetNode.shotId) return;
-    const currentMode = targetNode.continuityMode || 'auto';
-    const nextMode: 'auto' | 'linked' | 'detached' =
-      currentMode === 'auto' ? 'linked' : currentMode === 'linked' ? 'detached' : 'auto';
-
-    // 乐观即时更新画布状态
-    setCanvasData((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        nodes: {
-          ...prev.nodes,
-          [targetNode.id]: {
-            ...prev.nodes[targetNode.id],
-            continuityMode: nextMode,
-          },
-        },
-      };
-    });
-
-    try {
-      await updateShotContinuity(projectId, targetNode.shotId, nextMode);
-      onRefreshProject?.();
-    } catch (err: any) {
-      console.warn('更新镜头连续性失败:', err);
-    }
-  };
-
-  // 10. 计算 SVG 贝塞尔曲线与镜头连续性控制胶囊
+  // 10. 计算 SVG 贝塞尔曲线与分支选择浮层
   const renderEdges = () => {
     if (!canvasData) return null;
     const { nodes, edges } = canvasData;
@@ -556,30 +526,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       const midX = (x1 + x2) / 2;
       const midY = (y1 + y2) / 2;
 
-      // 判断是否为同幕分镜镜头间的视听连续性连线
-      const isShotToShotEdge =
-        fromNode.type !== 'lookdev_root' &&
-        toNode.type !== 'lookdev_root' &&
-        Boolean(toNode.shotId);
-
-      const continuityMode = (toNode.continuityMode || 'auto') as 'auto' | 'linked' | 'detached';
-
-      // 连线样式跟随连续性模式联动
-      const strokeColor =
-        continuityMode === 'linked'
-          ? '#10b981' // 翠绿实线：强制连贯
-          : continuityMode === 'detached'
-          ? '#94a3b8' // 浅灰虚线：独立机位
-          : '#6366f1'; // 蓝紫实线：智能决策
-
-      const strokeDash =
-        continuityMode === 'detached'
-          ? '5 4'
-          : edge.choiceText
-          ? '4 3'
-          : undefined;
-
-      const strokeWidth = continuityMode === 'linked' ? '3.5' : '3';
+      const strokeColor = '#6366f1';
+      const strokeDash = edge.choiceText ? '4 3' : undefined;
+      const strokeWidth = '3';
 
       return (
         <g key={edge.id} className="pointer-events-auto">
@@ -608,49 +557,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <span className="px-2 py-0.5 rounded-full bg-white/95 border border-indigo-200/90 text-indigo-700 text-[10px] font-semibold shadow-xs truncate max-w-[130px] backdrop-blur-xs select-none">
                   {edge.choiceText}
                 </span>
-              </div>
-            </foreignObject>
-          )}
-
-          {/* 镜头间连续性三态控制开关胶囊（单幕镜头连线专属） */}
-          {isShotToShotEdge && !edge.choiceText && (
-            <foreignObject
-              x={midX - 52}
-              y={midY - 13}
-              width="104"
-              height="26"
-              className="overflow-visible"
-            >
-              <div className="flex items-center justify-center">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleToggleContinuity(toNode);
-                  }}
-                  className={`group px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-tight shadow-xs backdrop-blur-md transition-all cursor-pointer flex items-center gap-1 select-none border ${
-                    continuityMode === 'linked'
-                      ? 'bg-emerald-500/95 text-white border-emerald-300 ring-1 ring-emerald-400/40 hover:bg-emerald-600'
-                      : continuityMode === 'detached'
-                      ? 'bg-slate-200/90 text-slate-600 border-slate-300/80 hover:bg-slate-300'
-                      : 'bg-indigo-600/90 text-white border-indigo-400/60 ring-1 ring-indigo-400/30 hover:bg-indigo-700'
-                  }`}
-                  title={
-                    continuityMode === 'linked'
-                      ? '【强制连贯】已锁定承接上一镜头尾帧光影与动作；点击切换为独立机位'
-                      : continuityMode === 'detached'
-                      ? '【独立机位】已断开上镜尾帧关联；点击切换为 AI 智能决策'
-                      : '【AI 智能决策】同场景自动承接上一镜尾帧光影与动作；点击切换为强制连贯'
-                  }
-                >
-                  <span>
-                    {continuityMode === 'linked'
-                      ? '🔗 继承尾帧'
-                      : continuityMode === 'detached'
-                      ? '✂️ 独立机位'
-                      : '🤖 智能连续'}
-                  </span>
-                </button>
               </div>
             </foreignObject>
           )}
@@ -1089,7 +995,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             await loadCanvas();
           }}
           onSelectCandidate={handleSelectCandidate}
-          onToggleContinuity={handleToggleContinuity}
           onEnlargeMedia={onEnlargeMedia}
         />
       )}

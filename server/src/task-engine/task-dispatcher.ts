@@ -296,6 +296,14 @@ export class TaskDispatcher {
 
     const input = { ...(task.input as Record<string, any>) };
     delete input.__idempotencyKey;
+    const shouldResumeMedia =
+      task.status === 'failed' &&
+      (task.failureType === 'system_interrupted' || task.failureType === 'transient_network_error');
+    if (shouldResumeMedia) {
+      input.__mediaResumeRunId = input.__mediaResumeRunId || task.taskId;
+    } else {
+      delete input.__mediaResumeRunId;
+    }
     const retryKey = task.idempotencyKey
       ? `${task.idempotencyKey}:retry:${Date.now()}`
       : undefined;
@@ -452,6 +460,7 @@ export class TaskDispatcher {
       const {
         __chatContext: _chatContext,
         __idempotencyKey: _idempotencyKey,
+        __mediaResumeRunId: mediaResumeRunId,
         ...toolInput
       } = task.input as any;
       const finalInput = {
@@ -471,6 +480,7 @@ export class TaskDispatcher {
           input: finalInput,
           options: {
             customTaskId: task.taskId,
+            mediaResumeRunId,
             abortSignal: abortController.signal,
           },
           callbacks: {

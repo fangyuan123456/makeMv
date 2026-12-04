@@ -5,6 +5,7 @@ import {
   compileRef2VVideoPrompt,
   findLastWideCameraMidpointSec,
 } from '../src/tools/film-production/shot-video-tool/steps/01-render/prompt.js';
+import { ComfyUITopologyInjector } from '../src/media/providers/ComfyUIMediaProvider.js';
 import {
   compileMediaPrompt,
   resolveEntityBindingsFromText,
@@ -147,36 +148,43 @@ test('media-semantic-compiler binds strictly {entity} when braces exist and avoi
   assert.deepEqual(explicitFallback.characterIds, ['char_cm']);
 });
 
-test('compileRef2VVideoPrompt backtracks to nearest same-scene non-closeup last frame and stops on scene change', () => {
-  const compiled = compileRef2VVideoPrompt({
-    rawMotion: '{陈默}站在{纸扎铺灵堂}中。',
+test('compileRef2VVideoPrompt binds only clean lookdev assets (character/item/location) and never injects prev shot screenshots', () => {
+  // 1. 哪怕前序已生成尾帧/宽景帧，或存在历史 customContinuityFrameUrl，也不向 Ref2V ref_images 塞入前序截图
+  const pureLookdev = compileRef2VVideoPrompt({
+    rawMotion: '人物站位：{陈默}站在{纸扎铺灵堂}中。\n[机位1·0—4秒·全景固定]：{陈默}站定。',
     entities,
-    targetShot: { shotId: 'c1-03', locationId: 'loc_lt' },
+    targetShot: {
+      shotId: 'c1-03',
+      locationId: 'loc_lt',
+      continuityMode: 'linked',
+      customContinuityFrameUrl: '/media/p/c1_02_custom.png',
+    },
     prevShots: [
       { shotId: 'c1-01', locationId: 'loc_lt', videoLastFrameUrl: '/media/p/c1_01_last.png', videoPrompt: '[机位D·6—8秒·全景]：灵堂全景构图。' },
-      { shotId: 'c1-02', locationId: 'loc_lt', videoLastFrameUrl: '/media/p/c1_02_last.png', videoPrompt: '[机位D·7—10秒·中近景极缓慢推镜]：极缓慢推近陈默面部。' },
+      { shotId: 'c1-02', locationId: 'loc_lt', videoWideFrameUrl: '/media/p/c1_02_wide.png', videoPrompt: '[机位D·7—10秒·中近景固定]：陈默半身动作。' },
     ],
   });
-  assert.ok(compiled.ref2vUrls.includes('/media/p/c1_01_last.png'));
-  assert.ok(!compiled.ref2vUrls.includes('/media/p/c1_02_last.png'));
-  // 命中同场景前序尾帧时互斥替代空场景母本图，杜绝两张环境图冲突拼出双背景
-  assert.ok(!compiled.ref2vUrls.includes('/media/p/loc_lt.png'));
+  assert.ok(!pureLookdev.ref2vUrls.includes('/media/p/c1_01_last.png'));
+  assert.ok(!pureLookdev.ref2vUrls.includes('/media/p/c1_02_wide.png'));
+  assert.ok(!pureLookdev.ref2vUrls.includes('/media/p/c1_02_custom.png'));
+  assert.ok(pureLookdev.ref2vUrls.includes('/media/p/loc_lt.png'));
+  assert.ok(pureLookdev.ref2vUrls.includes('/media/p/char_cm.png'));
 
-  // 跨场景时立即停止回溯，不跨场引用更早场景的尾帧，并正常使用当前场景母本图
-  const crossScene = compileRef2VVideoPrompt({
-    rawMotion: '{陈默}站在{纸扎铺灵堂}中。',
+  // 2. 即使正文中漏写了 {纸扎铺灵堂} 全称，只要包含站位或中/全景环境描写，仍自动保底绑定场景母本图
+  const omittedLocFallback = compileRef2VVideoPrompt({
+    rawMotion: '人物站位：{陈默}跪于灵桌前。\n[机位1·0—4秒·全景固定]：{陈默}抬头望向供桌方向。',
     entities,
-    targetShot: { shotId: 'c1-03', locationId: 'loc_lt' },
+    targetShot: { shotId: 'c1-02', locationId: 'loc_lt' },
     prevShots: [
-      { shotId: 'c1-01', locationId: 'loc_lt', videoLastFrameUrl: '/media/p/c1_01_last.png', videoPrompt: '[机位A·全景]：全景。' },
-      { shotId: 'c1-02', locationId: 'loc_other', videoLastFrameUrl: '/media/p/c1_02_last.png', videoPrompt: '[机位A·特写]：特写。' },
+      { shotId: 'c1-01', locationId: 'loc_lt', videoWideFrameUrl: '/media/p/c1_01_wide.png', videoPrompt: '[机位A·全景]：全景。' },
     ],
   });
-  assert.ok(!crossScene.ref2vUrls.includes('/media/p/c1_01_last.png'));
-  assert.ok(crossScene.ref2vUrls.includes('/media/p/loc_lt.png'));
+  assert.ok(!omittedLocFallback.ref2vUrls.includes('/media/p/c1_01_wide.png'));
+  assert.ok(omittedLocFallback.ref2vUrls.includes('/media/p/loc_lt.png'));
+  assert.ok(omittedLocFallback.ref2vUrls.includes('/media/p/char_cm.png'));
 });
 
-test('findLastWideCameraMidpointSec extracts midpoint of last wide beat when ending is tight, and compileRef2VVideoPrompt prioritizes videoWideFrameUrl', () => {
+test('findLastWideCameraMidpointSec prioritizes wide beats for VLM observation', () => {
   const promptWithWideThenTight = `
 [机位A·0—2.5秒·中近景]：手部动作。
 [机位B·2.5—4秒·全景]：切至固定全景。
@@ -197,24 +205,30 @@ test('findLastWideCameraMidpointSec extracts midpoint of last wide beat when end
 
   const promptEndingWide = `[机位A·0—4秒·全景]：固定全景。`;
   assert.equal(findLastWideCameraMidpointSec(promptEndingWide), null);
+});
 
-  // 当 c1-02 拥有自动截取的全景帧或手动定格帧 videoWideFrameUrl 时，即使 c1-02 结尾是特写也直接优先采用
-  const compiled = compileRef2VVideoPrompt({
-    rawMotion: '{陈默}站在{纸扎铺灵堂}中。',
+test('compileRef2VVideoPrompt binds items only when mentioned inside [机位...] beats, skipping staging-only worn props', () => {
+  const entities = {
+    characters: [{ id: 'c1', name: '陈默', imageUrl: '/media/p/char.png' }],
+    locations: [{ id: 'l1', name: '纸扎铺灵堂', imageUrl: '/media/p/loc.png' }],
+    items: [{ id: 'i1', name: '红绳铜铃', imageUrl: '/media/p/bell.png' }],
+  };
+
+  // 仅在人物站位提及 {红绳铜铃}，各机位未出镜 -> 不绑道具参考图
+  const stagingOnly = compileRef2VVideoPrompt({
+    rawMotion:
+      '人物站位：{纸扎铺灵堂}内，{陈默}跪于蒲团，左手腕系{红绳铜铃}。\n[机位A·0—4秒·全景·后侧45°]：{陈默}右手添纸钱入火盆。',
     entities,
-    targetShot: { shotId: 'c1-03', locationId: 'loc_lt' },
-    prevShots: [
-      { shotId: 'c1-01', locationId: 'loc_lt', videoLastFrameUrl: '/media/p/c1_01_last.png', videoPrompt: '[机位A·全景]：全景。' },
-      {
-        shotId: 'c1-02',
-        locationId: 'loc_lt',
-        videoLastFrameUrl: '/media/p/c1_02_last.png',
-        videoWideFrameUrl: '/media/p/c1_02_wide.png',
-        videoPrompt: promptWithWideThenTight,
-      },
-    ],
+    targetShot: { shotId: 'c1-01', locationId: 'l1' },
   });
-  assert.ok(compiled.ref2vUrls.includes('/media/p/c1_02_wide.png'));
-  assert.ok(!compiled.ref2vUrls.includes('/media/p/c1_01_last.png'));
-  assert.ok(!compiled.ref2vUrls.includes('/media/p/loc_lt.png'));
+  assert.deepEqual(stagingOnly.ref2vUrls, ['/media/p/loc.png', '/media/p/char.png']);
+
+  // 机位正文明确出镜 {红绳铜铃} -> 正常绑定道具参考图
+  const inBeat = compileRef2VVideoPrompt({
+    rawMotion:
+      '人物站位：{纸扎铺灵堂}内，{陈默}跪于蒲团，左手腕系{红绳铜铃}。\n[机位A·0—4秒·中景·正面反打]：{陈默}左手腕{红绳铜铃}无风自响。',
+    entities,
+    targetShot: { shotId: 'c1-02', locationId: 'l1' },
+  });
+  assert.deepEqual(inBeat.ref2vUrls, ['/media/p/loc.png', '/media/p/char.png', '/media/p/bell.png']);
 });

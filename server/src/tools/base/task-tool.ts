@@ -66,6 +66,7 @@ export interface TaskExecutionContext {
 export interface TaskDispatchOptions {
   customTaskId?: string;
   parentTaskId?: string;
+  mediaResumeRunId?: string;
   abortSignal?: AbortSignal;
 }
 
@@ -189,6 +190,7 @@ export abstract class BaseTaskTool<TInput, TOutput> extends EventEmitter {
             runId: taskId,
             lane: 'interactive',
             idempotencyKey: (input as any)?.__idempotencyKey,
+            mediaResumeRunId: options?.mediaResumeRunId,
             abortSignal: options?.abortSignal,
           },
           async () => {

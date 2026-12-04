@@ -134,7 +134,7 @@ export class TaskStore extends EventEmitter {
     for (const projectId of this.findProjectIds()) {
       for (const task of this.getTasksByProject(projectId)) {
         if (task.aggregate) continue;
-      if (task.recovery === 'restart' && (task.recoveryAttempts || 0) < 1) result.push(task);
+        if (task.recovery === 'restart' && (task.recoveryAttempts || 0) < 3) result.push(task);
       }
     }
     return result;

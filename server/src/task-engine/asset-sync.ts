@@ -439,7 +439,7 @@ export function syncTaskResultToProjectStore(task: TaskRecord): void {
       }
 
       case 'film.shot_motion_prompt': {
-        const { clipId, shotId, videoPrompt, audioPrompt } = output;
+        const { clipId, shotId, videoPrompt, audioPrompt, durationSec } = output;
         if (clipId && shotId && videoPrompt) {
           const filmSpec = store.getArtifact<any>(projectId, 'film_spec') || { clips: [] };
           const clip = (filmSpec.clips || []).find((c: any) => c.clipId === clipId);
@@ -448,6 +448,18 @@ export function syncTaskResultToProjectStore(task: TaskRecord): void {
             if (targetShot) {
               targetShot.videoPrompt = videoPrompt;
               if (audioPrompt) targetShot.audioPrompt = audioPrompt;
+              if (typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0) {
+                targetShot.durationSec = durationSec;
+                targetShot.estimatedSeconds = durationSec;
+                const shotIndex = clip.shots.findIndex((s: any) => s.shotId === shotId);
+                if (
+                  shotIndex >= 0 &&
+                  Array.isArray(clip.shootingScript?.actionBeats) &&
+                  clip.shootingScript.actionBeats[shotIndex]
+                ) {
+                  clip.shootingScript.actionBeats[shotIndex].estimatedSeconds = durationSec;
+                }
+              }
 
               store.setArtifact(projectId, 'film_spec', filmSpec);
               store.setArtifact(projectId, 'storyboards', filmSpec.clips);
@@ -464,6 +476,9 @@ export function syncTaskResultToProjectStore(task: TaskRecord): void {
                   if (n.shotId === shotId || n.id === `node_${shotId}`) {
                     n.videoPrompt = videoPrompt;
                     if (audioPrompt) n.audioPrompt = audioPrompt;
+                    if (typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0) {
+                      n.durationSec = durationSec;
+                    }
                     updated = true;
                   }
                 }

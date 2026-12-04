@@ -42,7 +42,7 @@ export function buildShootingScriptPrompt(params: {
 
   const beatCountDirective = isEnding
     ? `本节点为【独立终局微短片（总目标时长约 ${targetDurationSec || 10} 秒）】：请紧凑拆分为 **1~2 个高密度收束片段**（总 \`estimatedSeconds\` 控制在 **8~14 秒**），留在当前母场景内完成核心反转与物理定格收尾，严禁注水拉长成 4~6 段！`
-    : `将本幕按完整事件或空间转换拆分为 **3~6 个连续剧情片段**，每段 \`estimatedSeconds\` 控制在 **6~15 秒**（只有独立短转场才用 3~5 秒）；`;
+    : `将本幕按完整事件或空间转换拆分为 **3~6 个连续剧情片段**，每段 \`estimatedSeconds\` 按事件密度设定（无对白单动作定场或短转场给 **4~6 秒**，多动作或带对白段落给 **7~15 秒**，严禁把单个短动作注水拉长到 8 秒以上）；`;
 
   const idleLoopBlock = idleLoopPrompt
     ? `\n【幕末待机微循环落幅约束（重要）】：\n本幕播放完毕后将直接切入交互等待期，其待机循环画面为：「${idleLoopPrompt}」。\n请确保本幕**最后一个片段（末镜）**在结尾自然收束到该站位、光影与微动状态，便于播放器无缝悬停/循环进入互动界面！\n`

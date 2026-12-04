@@ -43,6 +43,13 @@ function writeMediaRequestRecord(requestId: string, record: MediaRequestRecord):
   atomicWriteJsonSync(MEDIA_REQUEST_LEDGER, ledger);
 }
 
+function deleteMediaRequestRecord(requestId: string): void {
+  const ledger = readMediaRequestLedger();
+  if (!(requestId in ledger)) return;
+  delete ledger[requestId];
+  atomicWriteJsonSync(MEDIA_REQUEST_LEDGER, ledger);
+}
+
 /** 生图模式 → 工作流模板唯一映射（显式 mode 优先于参考图回落） */
 const MODE_TEMPLATES: Record<NonNullable<ImageGenerationOptions['mode']>, string> = {
   character_t2i: 'comfyui_character_t2i.json',
@@ -563,10 +570,19 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
 
   private buildRequestId(kind: string, prompt: string, options: unknown): string {
     const runContext = getRunContext();
-    const runId = runContext?.idempotencyKey || runContext?.runId || 'standalone';
+    const runId =
+      runContext?.mediaResumeRunId ||
+      runContext?.idempotencyKey ||
+      runContext?.runId ||
+      'standalone';
+    let normalizedOptions = options;
+    if (options && typeof options === 'object' && !Array.isArray(options)) {
+      const { abortSignal: _abortSignal, ...rest } = options as Record<string, unknown>;
+      normalizedOptions = rest;
+    }
     const fingerprint = crypto
       .createHash('sha256')
-      .update(JSON.stringify({ kind, prompt, options }))
+      .update(JSON.stringify({ kind, prompt, options: normalizedOptions }))
       .digest('hex')
       .slice(0, 20);
     return `${runId}:${fingerprint}`;
@@ -605,6 +621,21 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
     const requestId = options?.requestId;
     const effectiveSignal = combineAbortSignals(options?.abortSignal, getRunContext()?.abortSignal);
     return this.runExclusive(async () => {
+      if (effectiveSignal?.aborted) {
+        throw new Error('[ComfyUIMediaProvider] 任务在提交前已被创作者主动取消');
+      }
+
+      // 0. 断点续查：若服务重启前已向 ComfyUI 提交过同一请求，优先直接认领已完成产物或继续轮询，避免重复算力消耗
+      if (requestId) {
+        const resume = await this.tryResumeFromLedger(requestId, mediaType, effectiveSignal);
+        if (resume.status === 'done') {
+          return resume.mediaUrl;
+        }
+        if (resume.status === 'in_progress') {
+          return this.pollPromptUntilDone(resume.promptId, mediaType, effectiveSignal, requestId);
+        }
+      }
+
       const apiPrompt = ensureApiPromptFormat(workflow);
 
       // 1. 若提供了参考图，依次上传至 ComfyUI 并拓扑注入 LoadImage
@@ -686,6 +717,163 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
     return json.name || fileName;
   }
 
+  private async fetchHistoryOutcome(
+    promptId: string,
+    mediaType: 'image' | 'video',
+    abortSignal?: AbortSignal
+  ): Promise<
+    | { state: 'done'; mediaUrl: string }
+    | { state: 'error'; error: Error }
+    | { state: 'pending' }
+  > {
+    const historyResponse = await fetch(`${this.baseUrl}/history/${promptId}`, {
+      signal: abortSignal,
+    });
+    if (!historyResponse.ok) return { state: 'pending' };
+
+    const historyData = (await historyResponse.json()) as Record<string, any>;
+    const taskRecord = historyData[promptId];
+    if (!taskRecord) return { state: 'pending' };
+
+    if (taskRecord.status && taskRecord.status.status_str === 'error') {
+      const messages = JSON.stringify(taskRecord.status.messages || {});
+      const mediaErr = new Error(`[ComfyUIMediaProvider] ComfyUI 渲染报错: ${messages}`);
+      (mediaErr as any).failureType = 'media_service_error';
+      return { state: 'error', error: mediaErr };
+    }
+
+    const outputs = taskRecord.outputs;
+    if (outputs) {
+      for (const nodeId of Object.keys(outputs)) {
+        const nodeOutput = outputs[nodeId];
+        const items = nodeOutput.videos || nodeOutput.gifs || nodeOutput.images;
+        if (Array.isArray(items) && items.length > 0) {
+          const file = items[0];
+          const filename = file.filename;
+          const subfolder = file.subfolder || (mediaType === 'video' ? 'video' : '');
+          const type = file.type || 'output';
+
+          const mediaUrl = `${this.baseUrl}/view?filename=${encodeURIComponent(
+            filename
+          )}&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;
+          return { state: 'done', mediaUrl };
+        }
+      }
+    }
+
+    return { state: 'pending' };
+  }
+
+  private async isPromptInQueue(
+    promptId: string,
+    abortSignal?: AbortSignal
+  ): Promise<'queued' | 'absent' | 'unknown'> {
+    try {
+      const queueRes = await fetch(`${this.baseUrl}/queue`, { signal: abortSignal });
+      if (!queueRes.ok) return 'unknown';
+      const queueData = (await queueRes.json()) as {
+        queue_running?: unknown[];
+        queue_pending?: unknown[];
+      };
+      const hasMatch = (entries?: unknown[]) =>
+        Array.isArray(entries) &&
+        entries.some((entry) => Array.isArray(entry) && String(entry[1] ?? '') === promptId);
+      if (hasMatch(queueData.queue_running) || hasMatch(queueData.queue_pending)) {
+        return 'queued';
+      }
+      return 'absent';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  private async tryResumeFromLedger(
+    requestId: string,
+    mediaType: 'image' | 'video',
+    abortSignal?: AbortSignal
+  ): Promise<
+    | { status: 'done'; mediaUrl: string }
+    | { status: 'in_progress'; promptId: string }
+    | { status: 'miss' }
+  > {
+    const ledger = readMediaRequestLedger();
+    let effectiveKey = requestId;
+    let existing = ledger[requestId];
+    if (!existing) {
+      const resumeRunId = getRunContext()?.mediaResumeRunId;
+      if (resumeRunId) {
+        const prefix = `${resumeRunId}:`;
+        const candidates = Object.entries(ledger)
+          .filter(([k, v]) => k.startsWith(prefix) && v?.mediaType === mediaType)
+          .sort((a, b) => String(b[1]?.updatedAt || '').localeCompare(String(a[1]?.updatedAt || '')));
+        if (candidates.length > 0) {
+          effectiveKey = candidates[0][0];
+          existing = candidates[0][1];
+        }
+      }
+    }
+    if (!existing) return { status: 'miss' };
+    if (existing.mediaUrl) {
+      console.log(
+        `[ComfyUIMediaProvider] 命中账本缓存产物 (prompt_id=${existing.promptId})，直接复用: ${existing.mediaUrl}`
+      );
+      return { status: 'done', mediaUrl: existing.mediaUrl };
+    }
+    if (!existing.promptId) return { status: 'miss' };
+
+    const promptId = existing.promptId;
+    const outcome = await this.fetchHistoryOutcome(promptId, mediaType, abortSignal);
+    if (outcome.state === 'done') {
+      console.log(
+        `[ComfyUIMediaProvider] 续查命中 ComfyUI 已完成产物 (prompt_id=${promptId})，直接复用: ${outcome.mediaUrl}`
+      );
+      writeMediaRequestRecord(effectiveKey, {
+        promptId,
+        mediaType,
+        mediaUrl: outcome.mediaUrl,
+        updatedAt: new Date().toISOString(),
+      });
+      return { status: 'done', mediaUrl: outcome.mediaUrl };
+    }
+    if (outcome.state === 'error') {
+      deleteMediaRequestRecord(effectiveKey);
+      throw outcome.error;
+    }
+
+    const queueStatus = await this.isPromptInQueue(promptId, abortSignal);
+    if (queueStatus === 'queued' || queueStatus === 'unknown') {
+      console.log(
+        `[ComfyUIMediaProvider] 续查命中 ComfyUI 运行中任务 (prompt_id=${promptId})，跳过重复提交直接继续轮询...`
+      );
+      return { status: 'in_progress', promptId };
+    }
+
+    // 二次复核 /history，避免任务恰好在两次查询间隙从队列转入历史
+    const recheck = await this.fetchHistoryOutcome(promptId, mediaType, abortSignal);
+    if (recheck.state === 'done') {
+      console.log(
+        `[ComfyUIMediaProvider] 二次复核命中 ComfyUI 已完成产物 (prompt_id=${promptId})，直接复用: ${recheck.mediaUrl}`
+      );
+      writeMediaRequestRecord(effectiveKey, {
+        promptId,
+        mediaType,
+        mediaUrl: recheck.mediaUrl,
+        updatedAt: new Date().toISOString(),
+      });
+      return { status: 'done', mediaUrl: recheck.mediaUrl };
+    }
+    if (recheck.state === 'error') {
+      deleteMediaRequestRecord(effectiveKey);
+      throw recheck.error;
+    }
+
+    console.warn(
+      `[ComfyUIMediaProvider] 账本中的旧 prompt_id=${promptId} 已不在 ComfyUI 队列与历史中，自动清理账本并重新提交`
+    );
+    deleteMediaRequestRecord(effectiveKey);
+    return { status: 'miss' };
+  }
+
   private async executeAndPoll(
     workflow: any,
     mediaType: 'image' | 'video',
@@ -697,41 +885,44 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
     }
 
     const apiPrompt = ensureApiPromptFormat(workflow);
-    const existing = requestId ? readMediaRequestLedger()[requestId] : undefined;
-    if (existing?.mediaUrl) return existing.mediaUrl;
+    const promptResponse = await fetch(`${this.baseUrl}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: apiPrompt }),
+      signal: abortSignal,
+    });
 
-    let promptId = existing?.promptId;
+    if (!promptResponse.ok) {
+      const errorText = await promptResponse.text();
+      throw new Error(`[ComfyUIMediaProvider] 提交任务失败 (HTTP ${promptResponse.status}): ${errorText}`);
+    }
+
+    const promptResult = (await promptResponse.json()) as { prompt_id: string };
+    const promptId = promptResult.prompt_id;
     if (!promptId) {
-      const promptResponse = await fetch(`${this.baseUrl}/prompt`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: apiPrompt }),
-        signal: abortSignal,
+      throw new Error('[ComfyUIMediaProvider] ComfyUI 未返回合法的 prompt_id');
+    }
+    if (requestId) {
+      writeMediaRequestRecord(requestId, {
+        promptId,
+        mediaType,
+        updatedAt: new Date().toISOString(),
       });
-
-      if (!promptResponse.ok) {
-        const errorText = await promptResponse.text();
-        throw new Error(`[ComfyUIMediaProvider] 提交任务失败 (HTTP ${promptResponse.status}): ${errorText}`);
-      }
-
-      const promptResult = (await promptResponse.json()) as { prompt_id: string };
-      promptId = promptResult.prompt_id;
-      if (!promptId) {
-        throw new Error('[ComfyUIMediaProvider] ComfyUI 未返回合法的 prompt_id');
-      }
-      if (requestId) {
-        writeMediaRequestRecord(requestId, {
-          promptId,
-          mediaType,
-          updatedAt: new Date().toISOString(),
-        });
-      }
     }
 
     console.log(
       `[ComfyUIMediaProvider] ${mediaType === 'video' ? '视频' : '图像'}任务提交成功, prompt_id: ${promptId}, 正在轮询等待渲染...`
     );
 
+    return this.pollPromptUntilDone(promptId, mediaType, abortSignal, requestId);
+  }
+
+  private async pollPromptUntilDone(
+    promptId: string,
+    mediaType: 'image' | 'video',
+    abortSignal?: AbortSignal,
+    requestId?: string
+  ): Promise<string> {
     const startTime = Date.now();
     const timeoutMs =
       mediaType === 'video'
@@ -749,51 +940,24 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
         throw new Error('[ComfyUIMediaProvider] 任务已被创作者主动取消');
       }
 
-      const historyResponse = await fetch(`${this.baseUrl}/history/${promptId}`, {
-        signal: abortSignal,
-      });
-      if (!historyResponse.ok) continue;
-
-      const historyData = (await historyResponse.json()) as Record<string, any>;
-      const taskRecord = historyData[promptId];
-
-      if (taskRecord) {
-        if (taskRecord.status && taskRecord.status.status_str === 'error') {
-          const messages = JSON.stringify(taskRecord.status.messages || {});
-          const mediaErr = new Error(`[ComfyUIMediaProvider] ComfyUI 渲染报错: ${messages}`);
-          (mediaErr as any).failureType = 'media_service_error';
-          throw mediaErr;
+      const outcome = await this.fetchHistoryOutcome(promptId, mediaType, abortSignal);
+      if (outcome.state === 'error') {
+        if (requestId) deleteMediaRequestRecord(requestId);
+        throw outcome.error;
+      }
+      if (outcome.state === 'done') {
+        console.log(
+          `[ComfyUIMediaProvider] ${mediaType === 'video' ? '视频' : '图像'}生成完成! 产物 URL: ${outcome.mediaUrl}`
+        );
+        if (requestId) {
+          writeMediaRequestRecord(requestId, {
+            promptId,
+            mediaType,
+            mediaUrl: outcome.mediaUrl,
+            updatedAt: new Date().toISOString(),
+          });
         }
-
-        const outputs = taskRecord.outputs;
-        if (outputs) {
-          for (const nodeId of Object.keys(outputs)) {
-            const nodeOutput = outputs[nodeId];
-            const items = nodeOutput.videos || nodeOutput.gifs || nodeOutput.images;
-            if (Array.isArray(items) && items.length > 0) {
-              const file = items[0];
-              const filename = file.filename;
-              const subfolder = file.subfolder || (mediaType === 'video' ? 'video' : '');
-              const type = file.type || 'output';
-
-              const mediaUrl = `${this.baseUrl}/view?filename=${encodeURIComponent(
-                filename
-              )}&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;
-              console.log(
-                `[ComfyUIMediaProvider] ${mediaType === 'video' ? '视频' : '图像'}生成完成! 产物 URL: ${mediaUrl}`
-              );
-              if (requestId) {
-                writeMediaRequestRecord(requestId, {
-                  promptId,
-                  mediaType,
-                  mediaUrl,
-                  updatedAt: new Date().toISOString(),
-                });
-              }
-              return mediaUrl;
-            }
-          }
-        }
+        return outcome.mediaUrl;
       }
     }
 

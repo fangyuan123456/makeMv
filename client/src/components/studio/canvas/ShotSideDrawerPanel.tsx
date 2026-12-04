@@ -13,11 +13,7 @@ import type { MediaLightboxItem } from '../stages/visual/MediaLightboxModal.js';
 import { ShotScriptCard } from './ShotScriptCard.js';
 import { TiptapMentionEditor } from './TiptapMentionEditor.js';
 import { toMentionText, toStorageText } from './EntityMentionText.js';
-import { captureShotContinuityFrame, updateShotPrompt } from '../../../lib/api.js';
-import {
-  ContinuityFramePickerModal,
-  type ContinuityVideoSource,
-} from './ContinuityFramePickerModal.js';
+import { updateShotPrompt } from '../../../lib/api.js';
 
 interface ShotSideDrawerPanelProps {
   node: CanvasShotNode;
@@ -33,7 +29,6 @@ interface ShotSideDrawerPanelProps {
   onRenderVideo: (node: CanvasShotNode, customPrompt?: string) => Promise<void>;
   onExtractMotionPrompt: (shotId: string, targetClipId?: string) => Promise<void>;
   onSelectCandidate: (nodeId: string, taskId: string) => Promise<void>;
-  onToggleContinuity: (node: CanvasShotNode) => Promise<void>;
   onEnlargeMedia?: (item: MediaLightboxItem & { gallery?: MediaLightboxItem[] }) => void;
 }
 
@@ -51,7 +46,6 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
   onRenderVideo,
   onExtractMotionPrompt,
   onSelectCandidate,
-  onToggleContinuity,
   onEnlargeMedia,
 }) => {
   const [activeTab, setActiveTab] = useState<'script' | 'prompt'>('script');
@@ -132,160 +126,6 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
       t.toolName === 'film.shot_video' &&
       t.input?.shotId === node.shotId
   );
-
-  const continuityMode = (node.continuityMode || 'auto') as 'auto' | 'linked' | 'detached';
-  const continuityLabel =
-    continuityMode === 'linked'
-      ? '🔗 继承尾帧'
-      : continuityMode === 'detached'
-      ? '✂️ 独立机位'
-      : '🤖 智能连续';
-
-  // 与服务端 compileRef2VVideoPrompt 完全对齐：实时展示本镜渲染实际使用的环境/接戏参考图
-  const continuityRefPreview = useMemo(() => {
-    const targetClipId = node.clipId || clipId;
-    const targetShotId = node.shotId || node.id;
-    const boards: any[] = Array.isArray(projectData?.storyboards) ? projectData.storyboards : [];
-    const board = boards.find((b) => b?.clipId === targetClipId || b?.sourceNodeId === targetClipId);
-    const shots: any[] = Array.isArray(board?.shots) ? board.shots : [];
-    const currIdx = shots.findIndex((s) => (s?.shotId || s?.id) === targetShotId);
-    const currShot = currIdx >= 0 ? shots[currIdx] : null;
-    const currLocId = currShot?.locationId || node.location;
-
-    const locations: any[] = Array.isArray(lookdevEntities?.locations) ? lookdevEntities.locations : [];
-    const matchedLoc = locations.find(
-      (l) =>
-        (currShot?.locationId && (l.locationId === currShot.locationId || l.id === currShot.locationId)) ||
-        (currShot?.location && l.name === currShot.location) ||
-        (node.location && l.name === node.location)
-    );
-    const locFallback = {
-      kind: 'location' as const,
-      imageUrl: (matchedLoc?.imageUrl || matchedLoc?.referenceImageUrl || '') as string,
-      label: matchedLoc?.name ? `场景母本 · ${matchedLoc.name}` : '场景母本图',
-    };
-
-    if (continuityMode === 'detached') {
-      return { ...locFallback, note: '独立机位 · 不承接前序尾帧' };
-    }
-    if (currShot?.customContinuityFrameUrl) {
-      return {
-        kind: 'custom' as const,
-        imageUrl: String(currShot.customContinuityFrameUrl),
-        label: '手动选定接戏帧',
-        note: '创作者指定 · 替代空场景母本',
-      };
-    }
-    if (currIdx <= 0) {
-      return { ...locFallback, note: '分幕首镜 · 使用场景母本' };
-    }
-
-    const isTightOrOtsFrame = (promptText?: string): boolean => {
-      const prevPrompt = String(promptText || '');
-      const lastCamSegment = prevPrompt.split(/\[机位[^\]]*\]/).pop() || '';
-      const lastCamHeader = (prevPrompt.match(/\[机位[^\]]*\]/g) || []).pop() || '';
-      return /(?:大特写|微距|特写|近景|中近景|过肩|推近.{0,8}(?:面部|人脸|脸部|眼睛)|\bCU\b|\bECU\b|\bMCU\b|\bOTS\b)/i.test(
-        `${lastCamHeader} ${lastCamSegment.slice(0, 40)}`
-      );
-    };
-
-    if (continuityMode === 'linked') {
-      const immediate = shots[currIdx - 1];
-      const isSameScene = !currLocId || !immediate?.locationId || currLocId === immediate.locationId;
-      const linkedFrame = immediate?.videoWideFrameUrl || immediate?.videoLastFrameUrl;
-      if (linkedFrame && isSameScene) {
-        return {
-          kind: 'prev_frame' as const,
-          imageUrl: String(linkedFrame),
-          label: `承接 片段 ${String(currIdx).padStart(2, '0')}（${immediate.shotId}）${
-            immediate.videoWideFrameUrl ? '定格/全景帧' : '尾帧'
-          }`,
-          note: '强连续起幅 · 替代空场景母本',
-        };
-      }
-      return { ...locFallback, note: '前序暂无同场景尾帧 · 回落场景母本' };
-    }
-
-    for (let i = currIdx - 1; i >= 0; i--) {
-      const cand = shots[i];
-      const isSameScene = !currLocId || !cand?.locationId || currLocId === cand.locationId;
-      if (!isSameScene) break;
-      if (cand?.videoWideFrameUrl) {
-        return {
-          kind: 'prev_frame' as const,
-          imageUrl: String(cand.videoWideFrameUrl),
-          label: `承接 片段 ${String(i + 1).padStart(2, '0')}（${cand.shotId}）全景/定格帧`,
-          note: '同场景空间接戏帧 · 替代空场景母本',
-        };
-      }
-      if (!cand?.videoLastFrameUrl) continue;
-      if (isTightOrOtsFrame(cand.videoPrompt)) continue;
-      return {
-        kind: 'prev_frame' as const,
-        imageUrl: String(cand.videoLastFrameUrl),
-        label: `承接 片段 ${String(i + 1).padStart(2, '0')}（${cand.shotId}）尾帧`,
-        note: i < currIdx - 1 ? '已跳过特写/近景尾帧 · 替代空场景母本' : '同场景空间参考 · 替代空场景母本',
-      };
-    }
-
-    return { ...locFallback, note: '前序均为特写/近景或无尾帧 · 使用场景母本' };
-  }, [node.clipId, node.shotId, node.id, node.location, clipId, projectData, lookdevEntities, continuityMode]);
-
-  // 上游可用视频源：优先直接展示「整幕成片」；仅当尚未合片（如只有 1 个上游片段）时直接播放该上游片段
-  const upstreamVideoSources = useMemo<ContinuityVideoSource[]>(() => {
-    const targetClipId = node.clipId || clipId;
-    const targetShotId = node.shotId || node.id;
-    const boards: any[] = Array.isArray(projectData?.storyboards) ? projectData.storyboards : [];
-    const board = boards.find((b) => b?.clipId === targetClipId || b?.sourceNodeId === targetClipId);
-    const shots: any[] = Array.isArray(board?.shots) ? board.shots : [];
-    const currIdx = shots.findIndex((s) => (s?.shotId || s?.id) === targetShotId);
-    const prevList = currIdx > 0 ? shots.slice(0, currIdx) : [];
-
-    const renderedPrev = prevList.filter((s) => Boolean(s?.videoUrl));
-    if (board?.mergedVideoUrl && renderedPrev.length > 0) {
-      return [
-        {
-          id: 'merged',
-          label: '整幕成片',
-          videoUrl: String(board.mergedVideoUrl),
-          isMerged: true,
-        },
-      ];
-    }
-    return prevList
-      .map((s, idx) =>
-        s?.videoUrl
-          ? {
-              id: String(s.shotId || s.id || idx),
-              label: `片段 ${String(idx + 1).padStart(2, '0')}`,
-              videoUrl: String(s.videoUrl),
-            }
-          : null
-      )
-      .filter((item): item is ContinuityVideoSource => Boolean(item));
-  }, [node.clipId, node.shotId, node.id, clipId, projectData]);
-
-  const [isPickerOpen, setIsPickerOpen] = useState(false);
-  const [isClearingCustom, setIsClearingCustom] = useState(false);
-
-  const handleSelectContinuityFrame = async (videoUrl: string, timeSec: number) => {
-    const sid = node.shotId || node.id;
-    if (!projectId || !sid) return;
-    await captureShotContinuityFrame(projectId, sid, { timeSec, videoUrl });
-    onRefreshProject?.();
-  };
-
-  const handleClearCustomContinuityFrame = async () => {
-    const sid = node.shotId || node.id;
-    if (!projectId || !sid) return;
-    setIsClearingCustom(true);
-    try {
-      await captureShotContinuityFrame(projectId, sid, { clear: true });
-      onRefreshProject?.();
-    } finally {
-      setIsClearingCustom(false);
-    }
-  };
 
   return (
     <aside
@@ -389,111 +229,11 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
           </span>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onToggleContinuity(node)}
-              className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition ${
-                continuityMode === 'linked'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                  : continuityMode === 'detached'
-                  ? 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
-                  : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
-              }`}
-              title="点击切换前序片段接戏连续性模式"
-            >
-              {continuityLabel}
-            </button>
             <span className="text-[11px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
               {node.durationSec || 4}s
             </span>
           </div>
         </div>
-
-        {/* 实际生效的环境/接戏参考图预览条 */}
-        {continuityRefPreview && (
-          <div className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80">
-            {continuityRefPreview.imageUrl ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onEnlargeMedia?.({
-                    title: continuityRefPreview.label,
-                    imageUrl: continuityRefPreview.imageUrl,
-                  })
-                }
-                className="w-14 h-8 rounded-lg overflow-hidden border border-slate-200 bg-slate-900 shrink-0 hover:ring-2 hover:ring-indigo-300 transition cursor-pointer"
-                title="点击放大查看实际接戏参考图"
-              >
-                <img
-                  src={continuityRefPreview.imageUrl}
-                  alt={continuityRefPreview.label}
-                  className="w-full h-full object-cover"
-                />
-              </button>
-            ) : (
-              <div className="w-14 h-8 rounded-lg border border-dashed border-slate-300 bg-slate-100 shrink-0 flex items-center justify-center text-[10px] text-slate-400">
-                无图
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`px-1.5 py-0.2 rounded text-[10px] font-semibold shrink-0 ${
-                    continuityRefPreview.kind === 'custom'
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : continuityRefPreview.kind === 'prev_frame'
-                      ? 'bg-indigo-100 text-indigo-700'
-                      : 'bg-slate-200/80 text-slate-600'
-                  }`}
-                >
-                  {continuityRefPreview.kind === 'custom'
-                    ? '已选接戏帧'
-                    : continuityRefPreview.kind === 'prev_frame'
-                    ? '接戏尾帧'
-                    : '场景母本'}
-                </span>
-                <span className="text-[11px] font-medium text-slate-700 truncate">
-                  {continuityRefPreview.label}
-                </span>
-              </div>
-              <div className="text-[10px] text-slate-500 truncate mt-0.5">
-                {continuityRefPreview.note}
-              </div>
-            </div>
-
-            {continuityMode !== 'detached' && upstreamVideoSources.length > 0 && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsPickerOpen(true)}
-                  className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white hover:bg-indigo-50 text-indigo-600 border border-indigo-200 transition cursor-pointer"
-                  title="打开上游整片或前序片段挑选接戏参考帧"
-                >
-                  🎞️ 选接戏帧
-                </button>
-                {continuityRefPreview.kind === 'custom' && (
-                  <button
-                    type="button"
-                    disabled={isClearingCustom}
-                    onClick={handleClearCustomContinuityFrame}
-                    className="px-1.5 py-1 rounded-lg text-[10px] font-medium text-slate-500 hover:text-rose-600 hover:bg-rose-50 border border-slate-200 transition cursor-pointer disabled:opacity-50"
-                    title="清除手动选定的接戏帧，恢复自动匹配"
-                  >
-                    重置
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        <ContinuityFramePickerModal
-          open={isPickerOpen}
-          targetShotTitle={node.title}
-          sources={upstreamVideoSources}
-          onClose={() => setIsPickerOpen(false)}
-          onConfirm={handleSelectContinuityFrame}
-        />
 
         {/* 若有多个候选版本，顶部提供紧凑版本切换条 */}
         {candidates.length > 1 && (

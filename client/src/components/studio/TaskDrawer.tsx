@@ -229,6 +229,19 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 const children = childrenByParent.get(task.taskId) || [];
                 const isPlanParent = task.toolName === 'director.master_plan' || children.length > 0;
                 const isExpanded = Boolean(expandedParents[task.taskId]);
+                const taskParams = (task.input ?? (task as { params?: Record<string, unknown> }).params) as
+                  | Record<string, unknown>
+                  | undefined;
+                const targetTag =
+                  typeof taskParams?.shotId === 'string' && taskParams.shotId.trim()
+                    ? taskParams.shotId.trim()
+                    : typeof taskParams?.entityName === 'string' && taskParams.entityName.trim()
+                      ? taskParams.entityName.trim()
+                      : typeof taskParams?.entityId === 'string' && taskParams.entityId.trim()
+                        ? taskParams.entityId.trim()
+                        : typeof taskParams?.clipId === 'string' && taskParams.clipId.trim()
+                          ? taskParams.clipId.trim()
+                          : '';
 
                 return (
                   <div
@@ -236,9 +249,16 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                     className="p-3 rounded-xl bg-slate-50/60 border border-slate-200/80 text-xs hover:border-slate-300 transition"
                   >
                     <div className="flex items-center justify-between mb-1 gap-2">
-                      <span className="font-mono font-bold text-slate-800 truncate">
-                        {isPlanParent ? `📋 ${task.progress?.message || '联合制片计划'}` : task.toolName}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono font-bold text-slate-800 truncate">
+                          {isPlanParent ? `📋 ${task.progress?.message || '联合制片计划'}` : task.toolName}
+                        </span>
+                        {!isPlanParent && targetTag && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/80 font-mono text-[10px] font-semibold shrink-0">
+                            {targetTag}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center space-x-1.5 shrink-0">
                         {isRunning && onCancelTask && (
                           <button

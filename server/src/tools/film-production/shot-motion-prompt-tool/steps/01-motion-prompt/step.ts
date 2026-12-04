@@ -14,13 +14,22 @@ import {
   ShotMotionPromptInputSchema,
   ShotMotionPromptOutputSchema,
   ShotMotionPlanSchema,
-  ShotMotionContinuityPlanSchema,
+  ShotMotionNextPlanSchema,
+  UpstreamEndingStateSchema,
   assembleShotVideoPrompt,
   extractLastCameraBeat,
+  mergeSpatialState,
+  formatSpatialStateToText,
   type ShotMotionPromptInput,
   type ShotMotionPlan,
+  type SpatialState,
+  type SpatialEntry,
 } from './schema.js';
-import { buildShotMotionPromptPrompt } from './prompt.js';
+import {
+  buildShotMotionPromptPrompt,
+  buildShotMotionSystemPrompt,
+  buildUpstreamEndingStatePrompt,
+} from './prompt.js';
 
 export const shotMotionPromptStep = createStep({
   id: 'shot-motion-prompt-step',
@@ -101,7 +110,54 @@ export const shotMotionPromptStep = createStep({
           !prevShot.locationId ||
           currentShot.locationId === prevShot.locationId)
     );
-    const hasContinuityRef = Boolean(isSameSceneAsPrev && currentShot.continuityMode !== 'detached');
+
+    const agent = new Agent({
+      id: 'shot-motion-prompt-director',
+      name: 'shot-motion-prompt-director',
+      instructions: buildShotMotionSystemPrompt(),
+      model: LLMProvider.getModel(),
+    });
+
+    const locName = (currentShot.location || currentClip.location || '').trim();
+
+    // 同场景上游空间状态表与当前段物理隔离：优先复用 prevShot.endingSpatialState；
+    // 若旧数据缺失 KV 表但有 videoPrompt，仅喂上游原文单独提炼 KV 状态表（绝不传入当前段剧情）
+    let prevSpatialState: SpatialState | undefined =
+      isSameSceneAsPrev && prevShot?.endingSpatialState?.entries?.length
+        ? (prevShot.endingSpatialState as SpatialState)
+        : undefined;
+
+    if (isSameSceneAsPrev && prevShot && !prevSpatialState && prevShot.videoPrompt) {
+      const upstreamPrompt = buildUpstreamEndingStatePrompt({
+        shotId: prevShot.shotId,
+        title: prevShot.title,
+        location: prevShot.location || currentClip.location,
+        sceneSubject: prevShot.sceneSubject || prevShot.description,
+        videoPrompt: String(prevShot.videoPrompt).replace(/\n音频要求：[^\n]*$/m, '').trim(),
+      });
+      const extracted = (await generateStructured({
+        agent,
+        schema: UpstreamEndingStateSchema,
+        prompt: upstreamPrompt,
+        stage: 'film-tool',
+        step: 'shot-motion-upstream-ending',
+        label: `提炼前序空间状态·${prevShot.shotId}`,
+        abortSignal,
+      })) as { lighting?: string; entries?: SpatialEntry[] };
+      if (Array.isArray(extracted?.entries) && extracted.entries.length > 0) {
+        prevSpatialState = mergeSpatialState(undefined, extracted.entries, {
+          location: prevShot.location || locName,
+          lighting: extracted.lighting,
+        });
+        prevShot.endingSpatialState = prevSpatialState;
+        prevShot.endingState = formatSpatialStateToText(prevSpatialState);
+      }
+    }
+
+    const inheritedSpatialState =
+      isSameSceneAsPrev && prevSpatialState && prevSpatialState.entries.length > 0
+        ? { ...prevSpatialState, location: locName || prevSpatialState.location }
+        : undefined;
 
     const promptText = buildShotMotionPromptPrompt({
       shot: {
@@ -109,46 +165,35 @@ export const shotMotionPromptStep = createStep({
         title: currentShot.title || `片段 ${currentShot.shotId}`,
         shotType: currentShot.shotType || currentShot.sliceSummary || '',
         cinematicIntent: currentShot.cinematicIntent || '',
-        location: currentShot.location || currentClip.location || '',
+        location: locName,
         sceneSubject: currentShot.sceneSubject || currentShot.description || '',
-        cameraDirective: currentShot.cameraDirective,
-        motionDirective: currentShot.motionDirective,
-        dynamicDirective: currentShot.dynamicDirective,
-        focusDirective: currentShot.focusDirective,
-        durationSec: input.durationSec || currentShot.durationSec || currentShot.estimatedSeconds || 8,
-        continuityMode: currentShot.continuityMode,
+        // 仅当调用方显式指定 input.durationSec 时锁死时长；否则交由导演按动作密度自主定 4~15s 紧凑时长
+        durationSec: input.durationSec,
       },
       previousShot: prevShot
         ? {
             shotId: prevShot.shotId,
             title: prevShot.title || `片段 ${prevShot.shotId}`,
             sceneSubject: prevShot.sceneSubject || prevShot.description || '',
+            endingState: prevShot.endingState,
             lastBeatSummary: extractLastCameraBeat(prevShot.videoPrompt),
             isSameScene: isSameSceneAsPrev,
           }
         : undefined,
+      inheritedSpatialState,
       clipTitle,
       narrativeText,
       instruction: input.instruction,
       characters,
       items,
       storyOverview,
-      locationSpatialLayout: hasContinuityRef ? undefined : locationSpatialLayout,
+      locationSpatialLayout,
       environmentLockSummary,
-    });
-
-    const agent = new Agent({
-      id: 'shot-motion-prompt-director',
-      name: 'shot-motion-prompt-director',
-      instructions: hasContinuityRef
-        ? '你是一名顶级电影导演兼摄影指导，擅长在已有前序画面参考图的基础上，编写高信噪比的 H3 Ref2V 时间戳多机位动作与声音提示词。'
-        : '你是一名顶级电影导演兼摄影指导，擅长用「站位光影 + 时间戳多机位」编写高信噪比的 H3 Ref2V 视频提示词。',
-      model: LLMProvider.getModel(),
     });
 
     const result = (await generateStructured({
       agent,
-      schema: hasContinuityRef ? ShotMotionContinuityPlanSchema : ShotMotionPlanSchema,
+      schema: inheritedSpatialState ? ShotMotionNextPlanSchema : ShotMotionPlanSchema,
       prompt: promptText,
       stage: 'film-tool',
       step: 'shot-motion-prompt-generate',
@@ -156,12 +201,45 @@ export const shotMotionPromptStep = createStep({
       abortSignal,
     })) as Partial<ShotMotionPlan>;
 
-    // 将结构化分槽方案确定性拼装为 videoPrompt 并持久化落盘
-    const assembledPrompt = assembleShotVideoPrompt(result);
+    // 计算本段开场与结束空间状态表（KV 确定性合并，彻底消除跨镜传话衰减）
+    const openingSpatialState =
+      inheritedSpatialState ||
+      mergeSpatialState(undefined, result.initialBlocking, {
+        location: locName,
+        lighting: result.lighting,
+      });
+    const endingSpatialState = mergeSpatialState(openingSpatialState, result.endingUpdates);
+
+    const assembledPrompt = assembleShotVideoPrompt({
+      ...result,
+      spatialState: openingSpatialState,
+    });
     currentShot.videoPrompt = assembledPrompt || currentShot.videoPrompt || currentShot.sceneSubject;
-    if (result.motionDirective) currentShot.motionDirective = result.motionDirective;
-    if (result.dynamicDirective) currentShot.dynamicDirective = result.dynamicDirective;
-    if (result.focusDirective) currentShot.focusDirective = result.focusDirective;
+    if (endingSpatialState.entries.length > 0) {
+      currentShot.endingSpatialState = endingSpatialState;
+      currentShot.endingState = formatSpatialStateToText(endingSpatialState);
+    }
+
+    // 以导演自主排定的机位总时长（或显式入参）回写 currentShot.durationSec，驱动下游按紧凑时长渲染
+    const shotsSumSec = Array.isArray(result.shots)
+      ? result.shots.reduce((sum, g) => sum + (Number.isFinite(g?.durationSec) ? g.durationSec : 0), 0)
+      : 0;
+    const rawDuration =
+      typeof input.durationSec === 'number' && input.durationSec > 0
+        ? input.durationSec
+        : shotsSumSec > 0
+          ? shotsSumSec
+          : typeof result.durationSec === 'number' && result.durationSec > 0
+            ? result.durationSec
+            : undefined;
+    if (rawDuration !== undefined) {
+      const clampedDuration = Math.max(4, Math.min(15, Math.round(rawDuration)));
+      currentShot.durationSec = clampedDuration;
+      currentShot.estimatedSeconds = clampedDuration;
+      if (Array.isArray(currentClip.shootingScript?.actionBeats) && currentClip.shootingScript.actionBeats[shotIdx]) {
+        currentClip.shootingScript.actionBeats[shotIdx].estimatedSeconds = clampedDuration;
+      }
+    }
 
     store.setArtifact(input.projectId, 'film_spec', filmSpec);
 
@@ -169,6 +247,7 @@ export const shotMotionPromptStep = createStep({
       projectId: input.projectId,
       clipId: input.clipId,
       shotId: input.shotId,
+      durationSec: currentShot.durationSec,
       videoPrompt: currentShot.videoPrompt,
       motionDirective: currentShot.motionDirective,
       dynamicDirective: currentShot.dynamicDirective,

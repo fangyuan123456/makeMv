@@ -12,14 +12,16 @@ import { normalizeAtMentionsToBraces } from '../../../../utils/entity-mention.js
 import {
   ShotMotionPromptOutputSchema,
   ShotMotionPlanSchema,
-  ShotMotionContinuityPlanSchema,
   assembleShotVideoPrompt,
+  mergeSpatialState,
+  formatSpatialStateToText,
   type ShotMotionPlan,
 } from '../steps/01-motion-prompt/schema.js';
 import {
   ShotMotionPromptModifierInputSchema,
   type ShotMotionPromptModifierInput,
 } from './schema.js';
+import { buildShotMotionSystemPrompt } from '../steps/01-motion-prompt/prompt.js';
 import { buildShotMotionModifierPrompt } from './prompt.js';
 
 export const shotMotionPromptModifierStep = createStep({
@@ -41,12 +43,6 @@ export const shotMotionPromptModifierStep = createStep({
     const shotIdx = shotList.findIndex((s: any) => s.shotId === input.shotId);
     const currentShot = shotIdx >= 0 ? shotList[shotIdx] : undefined;
     if (!currentShot) throw new Error(`未找到镜头 [${input.shotId}]`);
-    const prevShot = shotIdx > 0 ? shotList[shotIdx - 1] : undefined;
-    const isSameSceneAsPrev = Boolean(
-      prevShot &&
-        (!currentShot.locationId || !prevShot.locationId || currentShot.locationId === prevShot.locationId)
-    );
-    const hasContinuityRef = Boolean(isSameSceneAsPrev && currentShot.continuityMode !== 'detached');
 
     // 若创作者直接指定了 customVideoPrompt，统一规约 @实体名 -> {实体名} 后落盘
     if (input.customVideoPrompt && input.customVideoPrompt.trim()) {
@@ -81,20 +77,19 @@ export const shotMotionPromptModifierStep = createStep({
         videoPrompt: currentShot.videoPrompt,
       },
       instruction: input.instruction,
-      locationSpatialLayout: hasContinuityRef ? undefined : locationSpatialLayout,
-      hasContinuityRef,
+      locationSpatialLayout,
     });
 
     const agent = new Agent({
       id: 'shot-motion-prompt-modifier',
       name: 'shot-motion-prompt-modifier',
-      instructions: '你是一名顶级电影导演兼摄影指导，擅长对 H3 Ref2V 段落多机位方案执行精准定向微调，严格服从景别物理边界与接戏留空规则。',
+      instructions: buildShotMotionSystemPrompt(),
       model: LLMProvider.getModel(),
     });
 
     const result = (await generateStructured({
       agent,
-      schema: hasContinuityRef ? ShotMotionContinuityPlanSchema : ShotMotionPlanSchema,
+      schema: ShotMotionPlanSchema,
       prompt: promptText,
       stage: 'film-tool',
       step: 'shot-motion-prompt-modify',
@@ -102,11 +97,31 @@ export const shotMotionPromptModifierStep = createStep({
       abortSignal,
     })) as Partial<ShotMotionPlan>;
 
-    const assembledPrompt = assembleShotVideoPrompt(result);
+    const locName = (currentShot.location || currentClip.location || '').trim();
+    const openingSpatialState = mergeSpatialState(undefined, result.initialBlocking, {
+      location: locName,
+      lighting: result.lighting,
+    });
+    const endingSpatialState = mergeSpatialState(openingSpatialState, result.endingUpdates);
+    const assembledPrompt = assembleShotVideoPrompt({
+      ...result,
+      spatialState: openingSpatialState.entries.length > 0 ? openingSpatialState : undefined,
+      location: locName,
+    });
     currentShot.videoPrompt = assembledPrompt || currentShot.videoPrompt;
-    if (result.motionDirective) currentShot.motionDirective = result.motionDirective;
-    if (result.dynamicDirective) currentShot.dynamicDirective = result.dynamicDirective;
-    if (result.focusDirective) currentShot.focusDirective = result.focusDirective;
+    if (endingSpatialState.entries.length > 0) {
+      currentShot.endingSpatialState = endingSpatialState;
+      currentShot.endingState = formatSpatialStateToText(endingSpatialState);
+    }
+    const shotsSumSec = Array.isArray(result.shots)
+      ? result.shots.reduce((sum, g) => sum + (Number.isFinite(g?.durationSec) ? g.durationSec : 0), 0)
+      : 0;
+    const rawDuration = shotsSumSec > 0 ? shotsSumSec : result.durationSec;
+    if (typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0) {
+      const clampedDuration = Math.max(4, Math.min(15, Math.round(rawDuration)));
+      currentShot.durationSec = clampedDuration;
+      currentShot.estimatedSeconds = clampedDuration;
+    }
 
     store.setArtifact(input.projectId, 'film_spec', filmSpec);
 
@@ -114,6 +129,7 @@ export const shotMotionPromptModifierStep = createStep({
       projectId: input.projectId,
       clipId: input.clipId,
       shotId: input.shotId,
+      durationSec: currentShot.durationSec,
       videoPrompt: currentShot.videoPrompt,
       motionDirective: currentShot.motionDirective,
       dynamicDirective: currentShot.dynamicDirective,
