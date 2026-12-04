@@ -35,6 +35,7 @@ export interface TiptapMentionEditorProps {
   isModified?: boolean;
   onBlur?: () => void;
   onFocus?: () => void;
+  onGuideClick?: (guideName: string) => void;
 }
 
 export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
@@ -48,10 +49,15 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
   isModified = false,
   onBlur,
   onFocus,
+  onGuideClick,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const sortedEntities = useMemo(() => extractSortedEntities(entities), [entities]);
   const lastEmittedValueRef = useRef<string>(value);
+  const guidesRef = useRef<Array<{ id?: string; name: string; imageUrl?: string }>>(
+    Array.isArray(entities?.guides) ? entities.guides : []
+  );
+  guidesRef.current = Array.isArray(entities?.guides) ? entities.guides : [];
 
   // 1. 悬停定妆预览浮层状态 (防抖与平滑移入)
   const [hoveredEntity, setHoveredEntity] = useState<MentionEntityItem | null>(null);
@@ -133,23 +139,70 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
             ? 'bg-indigo-50/80 text-indigo-700 border-indigo-200/60 hover:bg-indigo-100/80'
             : type === 'location'
             ? 'bg-emerald-50/80 text-emerald-800 border-emerald-200/60 hover:bg-emerald-100/80'
+            : type === 'guide'
+            ? 'bg-violet-50/90 text-violet-700 border-violet-300/80 hover:bg-violet-100/80'
             : 'bg-amber-50/80 text-amber-800 border-amber-200/60 hover:bg-amber-100/80';
-        const rawLabel = String(node?.attrs?.label ?? node?.attrs?.id ?? '').replace(/^[👤🎬📦\s@]+/, '');
+        const rawLabel = String(node?.attrs?.label ?? node?.attrs?.id ?? '').replace(/^[👤🎬📦🖼️\s@]+/, '');
 
-        return [
-          'span',
-          {
-            ...HTMLAttributes,
-            'data-type': 'mention',
-            'data-id': node?.attrs?.id || '',
-            'data-label': rawLabel,
-            'data-entity-type': type,
-            class: `inline-flex items-center px-1 py-0.2 mx-0.5 rounded text-[11px] font-medium border ${colorClass} transition-colors align-baseline select-text cursor-pointer`,
-          },
-          `@${rawLabel || '实体'}`,
-        ];
+        const spanAttrs = {
+          ...HTMLAttributes,
+          'data-type': 'mention',
+          'data-id': node?.attrs?.id || '',
+          'data-label': rawLabel,
+          'data-entity-type': type,
+          class: `inline-flex items-center px-1 py-0.2 mx-0.5 rounded text-[11px] font-medium border ${colorClass} transition-colors align-baseline select-text cursor-pointer`,
+        };
+
+        if (type === 'guide') {
+          const matchedGuide = guidesRef.current.find((g) => g.name === rawLabel);
+          const thumbUrl = matchedGuide?.imageUrl;
+          if (thumbUrl) {
+            return [
+              'span',
+              spanAttrs,
+              [
+                'img',
+                {
+                  src: thumbUrl,
+                  alt: rawLabel || '首帧图',
+                  class: 'w-5 h-3.5 rounded-[3px] object-cover mr-1 border border-violet-300/80 inline-block align-middle',
+                },
+              ],
+              `@${rawLabel || '首帧图'}`,
+            ];
+          }
+          return ['span', spanAttrs, `🖼️ @${rawLabel || '首帧图'}`];
+        }
+
+        return ['span', spanAttrs, `@${rawLabel || '实体'}`];
       },
     });
+  }, []);
+
+  /** 解析光标当前所属镜头编号 K（优先匹配光标前最近的「镜头K：」，无分段标题时统一为 1） */
+  const resolveCursorShotNum = useCallback((doc: any, cursorPos: number): string => {
+    const textBefore = String(doc.textBetween(0, cursorPos, '\n', ' ') || '');
+    const headerMatchesBefore = Array.from(textBefore.matchAll(/镜头(\d+)[：:]/g));
+    if (headerMatchesBefore.length > 0) {
+      return headerMatchesBefore[headerMatchesBefore.length - 1][1];
+    }
+    const fullText = String(doc.textBetween(0, doc.content.size, '\n', ' ') || '');
+    const firstHeader = fullText.match(/镜头(\d+)[：:]/);
+    return firstHeader?.[1] || '1';
+  }, []);
+
+  /** 收集文档中已存在的引导帧标签（如 首帧图1 / 尾帧图2） */
+  const collectExistingGuideLabels = useCallback((doc: any): Set<string> => {
+    const labels = new Set<string>();
+    doc.descendants((node: any) => {
+      if (node.type?.name === 'mention') {
+        const lbl = String(node.attrs?.label ?? '').trim();
+        if (/^(?:首|尾)帧图\d*$/.test(lbl)) {
+          labels.add(lbl);
+        }
+      }
+    });
+    return labels;
   }, []);
 
   // 插入选中实体并替换当前的 @query 文本
@@ -158,6 +211,19 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
       if (!editorRef.current) return;
       const ed = editorRef.current;
 
+      let resolvedId = entity.id;
+      let resolvedLabel = entity.name;
+
+      if (entity.id === '__guide_template_head__' || entity.id === '__guide_template_tail__') {
+        const isTail = entity.id === '__guide_template_tail__';
+        const prefix = isTail ? '尾帧图' : '首帧图';
+        const cursorPos = range ? range.from : ed.state.selection.from;
+        const k = resolveCursorShotNum(ed.state.doc, cursorPos);
+
+        resolvedId = isTail ? `shot_tail_guide_${k}` : `shot_guide_${k}`;
+        resolvedLabel = `${prefix}${k}`;
+      }
+
       if (range) {
         ed.chain()
           .focus()
@@ -165,8 +231,8 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
             {
               type: 'mention',
               attrs: {
-                id: entity.id,
-                label: entity.name,
+                id: resolvedId,
+                label: resolvedLabel,
                 entityType: entity.type,
               },
             },
@@ -183,8 +249,8 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
             {
               type: 'mention',
               attrs: {
-                id: entity.id,
-                label: entity.name,
+                id: resolvedId,
+                label: resolvedLabel,
                 entityType: entity.type,
               },
             },
@@ -229,7 +295,33 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
     const from = pos - matchLength;
     const to = pos;
 
-    const list = sortedEntitiesRef.current;
+    const nonGuideList = sortedEntitiesRef.current.filter((e) => e.type !== 'guide');
+    const hasGuideMode = guidesRef.current.length > 0;
+    const guideTemplates: MentionEntityItem[] = [];
+    if (hasGuideMode) {
+      const targetK = resolveCursorShotNum(state.doc, from);
+      const existingLabels = collectExistingGuideLabels(state.doc);
+      if (!existingLabels.has(`首帧图${targetK}`)) {
+        guideTemplates.push({
+          id: '__guide_template_head__',
+          name: '首帧图',
+          type: 'guide',
+          typeLabel: `镜头${targetK}`,
+          identity: `为镜头${targetK}添加首帧图`,
+        });
+      }
+      if (!existingLabels.has(`尾帧图${targetK}`)) {
+        guideTemplates.push({
+          id: '__guide_template_tail__',
+          name: '尾帧图',
+          type: 'guide',
+          typeLabel: `镜头${targetK}`,
+          identity: `为镜头${targetK}添加尾帧图`,
+        });
+      }
+    }
+    // @ 优先推荐机制：AddGuide 模式下将「首帧图 / 尾帧图」置于推荐列表最前
+    const list = [...guideTemplates, ...nonGuideList];
     const filtered = query
       ? list.filter((e) => e.name.toLowerCase().includes(query.toLowerCase())).slice(0, 10)
       : list.slice(0, 10);
@@ -494,7 +586,17 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
       {/* 纯粹富文本编辑区：输入与显示 100% 同体，光标穿透如同普通文本 */}
       <div
         className="w-full min-h-[48px] leading-relaxed cursor-text"
-        onClick={() => editor?.commands.focus()}
+        onClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          const guideEl = target?.closest('[data-entity-type="guide"]') as HTMLElement | null;
+          if (guideEl && onGuideClick) {
+            e.stopPropagation();
+            const label = guideEl.getAttribute('data-label') || '首帧图1';
+            onGuideClick(label);
+            return;
+          }
+          editor?.commands.focus();
+        }}
       >
         <EditorContent editor={editor} />
       </div>
@@ -523,7 +625,14 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
               ) : (
                 suggestionState.items.map((item, index) => {
                   const isSelected = index === suggestionState.selectedIndex;
-                  const typeIcon = item.type === 'character' ? '👤' : item.type === 'location' ? '🎬' : '📦';
+                  const typeIcon =
+                    item.type === 'character'
+                      ? '👤'
+                      : item.type === 'location'
+                      ? '🎬'
+                      : item.type === 'guide'
+                      ? '🖼️'
+                      : '📦';
                   return (
                     <button
                       key={item.id}
@@ -556,6 +665,8 @@ export const TiptapMentionEditor: React.FC<TiptapMentionEditorProps> = ({
                             ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
                             : item.type === 'location'
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : item.type === 'guide'
+                            ? 'bg-violet-50 text-violet-700 border-violet-200'
                             : 'bg-amber-50 text-amber-800 border-amber-200'
                         }`}
                       >

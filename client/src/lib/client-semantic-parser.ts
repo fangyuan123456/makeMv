@@ -12,7 +12,7 @@
 export interface MentionEntityItem {
   id: string;
   name: string;
-  type: 'character' | 'location' | 'item';
+  type: 'character' | 'location' | 'item' | 'guide';
   typeLabel: string;
   identity?: string;
   imageUrl?: string;
@@ -24,6 +24,13 @@ export interface EntityContainer {
   characters?: any[];
   locations?: any[];
   items?: any[];
+  guides?: Array<{
+    id?: string;
+    name: string;
+    imageUrl?: string;
+    promptZh?: string;
+    identity?: string;
+  }>;
   [key: string]: any;
 }
 
@@ -93,6 +100,29 @@ export function extractSortedEntities(entities?: EntityContainer | null): Mentio
           identity: it.identity || it.functionDescription || it.appearanceSummary,
           imageUrl: it.imageUrl || it.referenceImageUrl,
           promptZh: it.promptZh,
+        });
+      }
+    }
+  }
+
+  // 4. 首/尾帧引导图（AddGuide）
+  if (Array.isArray(entities.guides)) {
+    for (const g of entities.guides) {
+      const id = g.id || 'shot_guide';
+      const name = g.name?.trim();
+      if (id && name) {
+        const isTail = id.startsWith('shot_tail_guide_') || name.startsWith('尾帧图');
+        const labelShort = isTail ? '尾帧' : '首帧';
+        list.push({
+          id,
+          name,
+          type: 'guide',
+          typeLabel: g.imageUrl ? `${labelShort}已出` : `${labelShort}空`,
+          identity:
+            g.identity ||
+            (g.imageUrl ? `点击预览或重抽${labelShort}` : `点击生成${labelShort}图`),
+          imageUrl: g.imageUrl,
+          promptZh: g.promptZh,
         });
       }
     }

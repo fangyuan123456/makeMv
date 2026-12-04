@@ -3,9 +3,16 @@
  * 视频生成模型提供商抽象接口 (Video Provider SSOT)
  */
 
+export interface VideoGuideFrame {
+  imageUrl: string;
+  frameIdx: number;
+}
+
 export interface VideoGenerationOptions {
   requestId?: string;
-  mode?: 'ref2v';
+  mode?: 'ref2v' | 'addguide';
+  firstFrameImageUrl?: string;
+  guideFrames?: VideoGuideFrame[];
   referenceImageUrl?: string;
   referenceImageUrls?: string[];
   lastFrameImageUrl?: string;

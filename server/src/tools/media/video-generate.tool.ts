@@ -14,7 +14,12 @@ export const VideoGenerateInputSchema = z.object({
   projectId: z.string().describe('所属项目 ID，用于媒体资产本地沙箱持久化落盘'),
   prompt: z.string().describe('专业影视分镜与运镜视频提示词'),
   audioPrompt: z.string().optional().describe('与视频同步生成的音效、环境声、音乐氛围与对白表现提示词'),
-  mode: z.enum(['ref2v']).optional().describe('视频生成模式：ref2v（多图全能参考直出）'),
+  mode: z.enum(['ref2v', 'addguide']).optional().describe('视频生成模式：ref2v（多图全能参考直出）或 addguide（首帧引导 + 多图参考）'),
+  firstFrameImageUrl: z.string().optional().describe('AddGuide 首帧引导图 URL 或 /media/... 本地路径（mode=addguide 时钉在 frame_idx=0）'),
+  guideFrames: z
+    .array(z.object({ imageUrl: z.string(), frameIdx: z.number() }))
+    .optional()
+    .describe('可选多帧 AddGuide 引导帧列表（按时间轴串联）'),
   referenceImageUrl: z.string().optional().describe('单张参考图 URL 或 /media/... 本地路径（当未传 referenceImageUrls 时作为参考图）'),
   referenceImageUrls: z.array(z.string()).optional().describe('多图全能参考直出时的参考图列表（按顺序映射为 <Picture 1>, <Picture 2>...）'),
   lastFrameImageUrl: z.string().optional().describe('尾帧参考图 URL 或 /media/... 本地路径'),
@@ -33,6 +38,8 @@ export const videoGenerateTool = createTool({
       prompt,
       audioPrompt,
       mode,
+      firstFrameImageUrl,
+      guideFrames,
       referenceImageUrl,
       referenceImageUrls,
       lastFrameImageUrl,
@@ -45,6 +52,8 @@ export const videoGenerateTool = createTool({
     const combinedPrompt = audioPrompt ? `${prompt}\nAudio: ${audioPrompt}` : prompt;
     const rawResultUrl = await provider.generateVideo(combinedPrompt, {
       mode,
+      firstFrameImageUrl,
+      guideFrames,
       referenceImageUrl,
       referenceImageUrls,
       lastFrameImageUrl,

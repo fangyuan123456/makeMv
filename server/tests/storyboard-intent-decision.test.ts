@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
 import { DirectorAgent } from '../src/director/director.js';
 import { getStoryboardContext } from '../src/director/domains/storyboard.js';
-import { shotVideoTool } from '../src/tools/film-production/shot-video-tool/index.js';
-import { shootingScriptTool } from '../src/tools/film-production/shooting-script-tool/index.js';
+import { shotVideoTool } from '../src/tools/film-production/storyboard/shot-video-tool/index.js';
+import { shootingScriptTool } from '../src/tools/film-production/storyboard/shooting-script-tool/index.js';
 
 test('验证分镜总导演通用意图决策与视频推演闭环 (Universal Shot Intent Decision)', async (t) => {
   const store = ProjectStore.getInstance();

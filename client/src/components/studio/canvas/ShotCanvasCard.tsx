@@ -94,9 +94,19 @@ export const ShotCanvasCard: React.FC<ShotCanvasCardProps> = ({
         <span className="text-xs font-bold text-slate-900 truncate" title={node.title}>
           {node.title}
         </span>
-        <span className="text-[10px] font-mono font-bold text-slate-500 bg-slate-100/90 px-1.5 py-0.5 rounded-md border border-slate-200/60 shrink-0 ml-1.5">
-          {node.durationSec || 4.0}s
-        </span>
+        <div className="flex items-center gap-1 shrink-0 ml-1.5">
+          {node.generationMode === 'addguide' && (
+            <span
+              className="text-[9px] font-semibold text-violet-700 bg-violet-50 px-1.5 py-0.5 rounded-md border border-violet-200/80"
+              title="AddGuide 首帧驱动模式"
+            >
+              首帧
+            </span>
+          )}
+          <span className="text-[10px] font-mono font-bold text-slate-500 bg-slate-100/90 px-1.5 py-0.5 rounded-md border border-slate-200/60">
+            {node.durationSec || 4.0}s
+          </span>
+        </div>
       </div>
 
       {/* 中部：媒体视听画廊视窗 (16:9 画幅比例) */}

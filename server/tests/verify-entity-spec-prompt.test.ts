@@ -7,12 +7,12 @@
  */
 
 import assert from 'node:assert';
-import { buildCharacterSpecPrompt } from '../src/tools/film-production/entity-spec-tool/character/prompt.js';
-import { buildLocationSpecPrompt } from '../src/tools/film-production/entity-spec-tool/location/prompt.js';
-import { buildItemSpecPrompt } from '../src/tools/film-production/entity-spec-tool/item/prompt.js';
-import { buildCharacterPortraitPrompt } from '../src/tools/film-production/lookdev-tool/character/prompt.js';
-import { buildSceneAtmospherePrompt } from '../src/tools/film-production/lookdev-tool/location/prompt.js';
-import { buildPropLookdevPrompt } from '../src/tools/film-production/lookdev-tool/item/prompt.js';
+import { buildCharacterSpecPrompt } from '../src/tools/film-production/lookdev/entity-spec-tool/character/prompt.js';
+import { buildLocationSpecPrompt } from '../src/tools/film-production/lookdev/entity-spec-tool/location/prompt.js';
+import { buildItemSpecPrompt } from '../src/tools/film-production/lookdev/entity-spec-tool/item/prompt.js';
+import { buildCharacterPortraitPrompt } from '../src/tools/film-production/lookdev/lookdev-tool/character/prompt.js';
+import { buildSceneAtmospherePrompt } from '../src/tools/film-production/lookdev/lookdev-tool/location/prompt.js';
+import { buildPropLookdevPrompt } from '../src/tools/film-production/lookdev/lookdev-tool/item/prompt.js';
 import { CharacterSpecSchema, LocationSpecSchema, ItemSpecSchema } from '../src/project-store/contracts/film-production/lookdev.js';
 
 console.log('🧪 开始验证角色、场景与道具三大视觉资产全链路正交解耦规范...\n');

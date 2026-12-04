@@ -29,8 +29,8 @@ import {
 } from '../src/director/session/summary-runner.js';
 import { hydratePlanSteps, isPlanStepTerminal } from '../src/director/plan/plan-steps.js';
 import { AgentSessionStore } from '../src/director/session/session-store.js';
-import { applyCharacterPoseConstraint } from '../src/tools/film-production/lookdev-tool/character/prompt.js';
-import { renderLookdevTarget } from '../src/tools/film-production/lookdev-tool/render.js';
+import { applyCharacterPoseConstraint } from '../src/tools/film-production/lookdev/lookdev-tool/character/prompt.js';
+import { renderLookdevTarget } from '../src/tools/film-production/lookdev/lookdev-tool/render.js';
 import { MediaProviderFactory } from '../src/media/providers/MediaProviderFactory.js';
 import { MockImageProvider } from '../src/media/providers/MockImageProvider.js';
 

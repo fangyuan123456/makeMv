@@ -10,7 +10,7 @@ import { generateObject } from 'ai';
 import { z } from 'zod';
 import { LLMProvider } from '../../../llm/provider.js';
 import { PoseConstraintSchema, type PoseConstraint } from '../../../project-store/contracts/film-production/lookdev.js';
-import { CHARACTER_THREE_VIEW_LOCK_CLAUSE } from '../lookdev-tool/character/prompt.js';
+import { CHARACTER_THREE_VIEW_LOCK_CLAUSE } from '../lookdev/lookdev-tool/character/prompt.js';
 export interface VisualEditPrompt {
   directedPrompt: string;
   negativePrompt: string;

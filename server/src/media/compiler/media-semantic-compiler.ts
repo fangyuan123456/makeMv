@@ -340,13 +340,11 @@ export function compileMediaPrompt(input: MediaCompileInput): CompiledMediaResul
     }
   }
 
-  // 1.5 场景空间母本图（材质与色温参考）
-  // ⭐ 通用景别参考图分流路由：当中景/特写镜头存在入画人物时，阻断全景场景参考图的强结构注入，杜绝居中地标家具对人像中景的结构污染
+  // 1.5 场景空间母本图（材质与色温参考，中景/近景同样传入以统一光影材质与环境质感）
   const isMediumOrCloseUp = /中景|近景|特写|大特写|半身|MCU|CU|ECU|Medium Shot|Close-Up/i.test(rawBase);
   const hasFocusedCharacters = resolved.matchedCharacters.length > 0;
-  const shouldSkipLocationImage = isMediumOrCloseUp && hasFocusedCharacters;
 
-  if (resolved.matchedLocation?.imageUrl && !shouldSkipLocationImage) {
+  if (resolved.matchedLocation?.imageUrl) {
     appendUniqueReference(references, seen, {
       role: 'location',
       url: resolved.matchedLocation.imageUrl,

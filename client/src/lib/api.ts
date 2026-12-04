@@ -405,7 +405,7 @@ export async function updateShotPrompt(
   projectId: string,
   shotId: string,
   frame: 'first' | 'last' | 'video',
-  prompt: string,
+  prompt?: string,
   directives?: Record<string, any>
 ): Promise<void> {
   const res = await fetch(
@@ -413,7 +413,12 @@ export async function updateShotPrompt(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ shotId, frame, prompt, ...(directives || {}) }),
+      body: JSON.stringify({
+        shotId,
+        frame,
+        ...(prompt !== undefined ? { prompt } : {}),
+        ...(directives || {}),
+      }),
     }
   );
   const data = await res.json();

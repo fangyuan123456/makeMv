@@ -5,12 +5,12 @@ import {
   buildAssetManifestPrompt,
   buildAssetManifestModifyPrompt,
   assetManifestModifierStep,
-} from '../src/tools/film-production/asset-manifest-tool/index.js';
+} from '../src/tools/film-production/lookdev/asset-manifest-tool/index.js';
 import {
   EntitySpecTool,
   buildEntitySpecPrompt,
   buildEntitySpecModifyPrompt,
-} from '../src/tools/film-production/entity-spec-tool/index.js';
+} from '../src/tools/film-production/lookdev/entity-spec-tool/index.js';
 import { ProjectStore } from '../src/project-store/ProjectStore.js';
 
 describe('Three-Tier Visual Asset Pipeline SSOT', () => {
@@ -55,7 +55,7 @@ describe('Three-Tier Visual Asset Pipeline SSOT', () => {
   });
 
   it('AssetManifestTool 支持 mode: modify 结构化增删清单项', async () => {
-    const { assetManifestModifierStep } = await import('../src/tools/film-production/asset-manifest-tool/index.js');
+    const { assetManifestModifierStep } = await import('../src/tools/film-production/lookdev/asset-manifest-tool/index.js');
     const { ProjectStore } = await import('../src/project-store/ProjectStore.js');
     const projectId = `test_manifest_mod_${Date.now()}`;
     const store = ProjectStore.getInstance();

@@ -62,7 +62,7 @@ export const CinematicShotOrderSchema = z.object({
   durationSec: z.number().positive().describe('镜头目标时长（秒）'),
   shotType: z.string().describe('景别与机位，如 CLOSE_UP / MEDIUM_SHOT / WIDE_SHOT'),
   cameraMovement: z.string().describe('拍摄方式与运镜，如 locked-off / dolly in / tracking'),
-  generationMode: z.enum(['ref2v']).default('ref2v').describe('视频生成模式（MiniMax H3 Ref2V 全能参考直出）'),
+  generationMode: z.enum(['ref2v', 'addguide']).default('ref2v').describe('视频生成模式：ref2v（MiniMax H3 Ref2V 全能参考直出）或 addguide（首帧图驱动 + 多图参考）'),
   location: z.string().optional().describe('本镜头所属场景名称'),
   locationId: z.string().optional().describe('本镜头所属场景清单资产 ID'),
   characters: z.array(z.string()).default([]).describe('本镜头出场角色 ID'),
@@ -111,6 +111,18 @@ export const CinematicShotOrderSchema = z.object({
   videoLastFrameUrl: z.string().optional().describe('本镜头视频生成的物理最后一帧图片 URL，用于后一镜头接戏承接'),
   videoVersions: z.array(z.any()).optional().describe('多版本视频记录'),
   firstFrameVersions: z.array(z.any()).optional().describe('多版本首帧记录'),
+  guideFrames: z
+    .record(
+      z.string(),
+      z.object({
+        prompt: z.string().optional(),
+        imageUrl: z.string().optional(),
+        versions: z.array(z.any()).optional(),
+        selectedVersionId: z.string().optional(),
+      })
+    )
+    .optional()
+    .describe('多镜独立首帧引导槽位（键为 1, 2, 3...，对应 @首帧图1 / @首帧图2）'),
   videoUrl: z.string().optional().describe('生成后的镜头视频 URL'),
   transitionAnchor: z.string().describe('与前后镜头衔接的动作、视线或构图锚点'),
 });

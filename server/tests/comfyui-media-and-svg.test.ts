@@ -218,6 +218,40 @@ test('ComfyUI 视频工作流模板 (comfyui_h3_ref2v_6step.json) 与 videoGener
   assert.ok(videoGenerateTool.description.includes('视频'));
 });
 
+test('ComfyUI AddGuide 视频工作流模板 (comfyui_h3_addguide_6step.json) 拓扑注入测试', () => {
+  const provider = new ComfyUIMediaProvider();
+  const addGuidePath = provider.resolveTemplatePath('comfyui_h3_addguide_6step.json');
+  assert.ok(fs.existsSync(addGuidePath), 'comfyui_h3_addguide_6step.json 模板文件必须存在');
+
+  const apiPrompt = ensureApiPromptFormat(JSON.parse(fs.readFileSync(addGuidePath, 'utf-8')));
+  ComfyUITopologyInjector.injectReferenceImages(apiPrompt, ['loc.png', 'char.png']);
+  const guideInjected = ComfyUITopologyInjector.injectGuideImage(apiPrompt, 'first_frame.png', 0);
+  const promptInjected = ComfyUITopologyInjector.injectPrompts(apiPrompt, '以首帧为起点，人物缓缓抬头');
+  const seedInjected = ComfyUITopologyInjector.injectSeed(apiPrompt, 123456);
+
+  assert.equal(guideInjected, true);
+  assert.equal(promptInjected, true);
+  assert.equal(seedInjected, true);
+  assert.equal(apiPrompt['26']?.inputs?.image, 'first_frame.png');
+  assert.equal(apiPrompt['27']?.inputs?.frame_idx, 0);
+  assert.equal(apiPrompt['25']?.inputs?.['ref_images.ref_image_0']?.[0], '6');
+  assert.equal(apiPrompt['25']?.inputs?.['ref_images.ref_image_1']?.[0], '23');
+
+  // 多镜独立引导帧串联测试（frame_idx=0 与 frame_idx=72）
+  const multiPrompt = ensureApiPromptFormat(JSON.parse(fs.readFileSync(addGuidePath, 'utf-8')));
+  const multiOk = ComfyUITopologyInjector.injectGuideImages(multiPrompt, [
+    { filename: 'shot1_kf.png', frameIdx: 0 },
+    { filename: 'shot2_kf.png', frameIdx: 72 },
+  ]);
+  assert.equal(multiOk, true);
+  assert.equal(multiPrompt['27']?.inputs?.frame_idx, 0);
+  const ksamplerPositiveId = String(multiPrompt['9']?.inputs?.positive?.[0]);
+  assert.notEqual(ksamplerPositiveId, '27');
+  assert.equal(multiPrompt[ksamplerPositiveId]?.class_type, 'MiniMaxH3AddGuide');
+  assert.equal(multiPrompt[ksamplerPositiveId]?.inputs?.frame_idx, 72);
+  assert.equal(multiPrompt[ksamplerPositiveId]?.inputs?.positive?.[0], '27');
+});
+
 test('MediaDownloader 保留多级相对子目录 (assets/entities 与 assets/scenes) 并拦截路径穿越', async () => {
   const originalFetch = globalThis.fetch;
   const pngStub = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

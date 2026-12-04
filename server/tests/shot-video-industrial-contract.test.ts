@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildShotCinematographyPrompt, formatVideoMotionPrompt } from '../src/tools/film-production/shot-video-tool/steps/01-render/prompt.js';
+import { buildShotCinematographyPrompt, formatVideoMotionPrompt } from '../src/tools/film-production/storyboard/shot-video-tool/steps/01-render/prompt.js';
 import { ComfyUIMediaProvider } from '../src/media/providers/ComfyUIMediaProvider.js';
 
 test('🎬 验证镜头视频工序工业级契约与多角色首帧连续性规范', async (t) => {

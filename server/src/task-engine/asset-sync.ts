@@ -18,6 +18,8 @@ import {
   recordEntityUpdated,
   recordPrdUpdated,
   recordScreenplayUpdated,
+  recordShotKeyframeUpdated,
+  recordShotPromptUpdated,
   recordShotVideoUpdated,
   recordStoryboardUpdated,
   recordEntitySpecUpdated,
@@ -434,6 +436,88 @@ export function syncTaskResultToProjectStore(task: TaskRecord): void {
             atomicWriteJsonSync(path.join(projectDir, 'storyboards.json'), storyboards);
           }
           recordStoryboardUpdated(projectId, [clipId]);
+        }
+        break;
+      }
+
+      case 'film.shot_frame_prompt': {
+        const { clipId, shotId, guideKey = '1', firstFramePrompt } = output;
+        if (clipId && shotId && firstFramePrompt) {
+          const filmSpec = store.getArtifact<any>(projectId, 'film_spec') || { clips: [] };
+          const clip = (filmSpec.clips || []).find((c: any) => c.clipId === clipId);
+          const targetShot = clip?.shots?.find((s: any) => s.shotId === shotId);
+          if (targetShot) {
+            targetShot.guideFrames = targetShot.guideFrames || {};
+            targetShot.guideFrames[guideKey] = {
+              ...(targetShot.guideFrames[guideKey] || {}),
+              prompt: firstFramePrompt,
+            };
+            if (guideKey === '1') {
+              targetShot.firstFramePrompt = firstFramePrompt;
+            }
+            store.setArtifact(projectId, 'film_spec', filmSpec);
+            store.setArtifact(projectId, 'storyboards', filmSpec.clips);
+            atomicWriteJsonSync(path.join(projectDir, 'storyboards.json'), filmSpec.clips);
+            recordShotPromptUpdated(projectId, [shotId], { [shotId]: firstFramePrompt });
+
+            const canvas = store.getArtifact<any>(projectId, 'storyboard_canvas');
+            if (canvas?.nodes) {
+              let updated = false;
+              for (const n of Object.values<any>(canvas.nodes)) {
+                if (n.shotId === shotId || n.id === `node_${shotId}`) {
+                  n.guideFrames = targetShot.guideFrames;
+                  if (guideKey === '1') n.firstFramePrompt = firstFramePrompt;
+                  updated = true;
+                }
+              }
+              if (updated) {
+                store.setArtifact(projectId, 'storyboard_canvas', canvas);
+                atomicWriteJsonSync(path.join(projectDir, 'storyboard_canvas.json'), canvas);
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      case 'film.shot_keyframe': {
+        const { clipId, shotId, guideKey = '1', keyframeUrl, firstFrameImageUrl } = output;
+        const effectiveUrl = firstFrameImageUrl || keyframeUrl;
+        if (clipId && shotId && effectiveUrl) {
+          const filmSpec = store.getArtifact<any>(projectId, 'film_spec') || { clips: [] };
+          const clip = (filmSpec.clips || []).find((c: any) => c.clipId === clipId);
+          const targetShot = clip?.shots?.find((s: any) => s.shotId === shotId);
+          if (targetShot) {
+            targetShot.generationMode = 'addguide';
+            if (guideKey === '1') {
+              targetShot.firstFrameImageUrl = effectiveUrl;
+              targetShot.keyframeUrl = effectiveUrl;
+            }
+            store.setArtifact(projectId, 'film_spec', filmSpec);
+            store.setArtifact(projectId, 'storyboards', filmSpec.clips);
+            atomicWriteJsonSync(path.join(projectDir, 'storyboards.json'), filmSpec.clips);
+            recordShotKeyframeUpdated(projectId, shotId, 'first');
+
+            const canvas = store.getArtifact<any>(projectId, 'storyboard_canvas');
+            if (canvas?.nodes) {
+              let updated = false;
+              for (const n of Object.values<any>(canvas.nodes)) {
+                if (n.shotId === shotId || n.id === `node_${shotId}`) {
+                  n.guideFrames = targetShot.guideFrames;
+                  if (guideKey === '1') {
+                    n.keyframeUrl = effectiveUrl;
+                    n.firstFrameVersions = targetShot.firstFrameVersions;
+                  }
+                  n.generationMode = 'addguide';
+                  updated = true;
+                }
+              }
+              if (updated) {
+                store.setArtifact(projectId, 'storyboard_canvas', canvas);
+                atomicWriteJsonSync(path.join(projectDir, 'storyboard_canvas.json'), canvas);
+              }
+            }
+          }
         }
         break;
       }

@@ -173,6 +173,8 @@ export const updateShotPrompt = (req: Request, res: Response) => {
       shotId,
       frame: rawFrame,
       prompt: rawPrompt,
+      generationMode,
+      guideKey,
       cameraDirective,
       colorDirective,
       poseDirective,
@@ -181,55 +183,69 @@ export const updateShotPrompt = (req: Request, res: Response) => {
       focusDirective,
       continuityMode,
     } = req.body || {};
-    if (!shotId || typeof rawPrompt !== 'string') {
-      return sendError(res, 400, '缺少必要参数: shotId, prompt');
+    if (!shotId || (typeof rawPrompt !== 'string' && generationMode === undefined)) {
+      return sendError(res, 400, '缺少必要参数: shotId, prompt 或 generationMode');
     }
-    // 服务端边界兜底：外部若仍提交 @实体名，统一规约为全链路规范的 {实体名}
-    const prompt = normalizeAtMentionsToBraces(
-      rawPrompt,
-      store.getArtifact<any>(projectId, 'lookdev_entities')
-    );
     const located = locateShot(projectId, shotId);
     if (!located) return sendError(res, 404, `未在分镜中找到镜头 [${shotId}]`);
 
+    if (generationMode === 'ref2v' || generationMode === 'addguide') {
+      located.shot.generationMode = generationMode;
+    }
     if (continuityMode !== undefined) {
       located.shot.continuityMode = continuityMode;
     }
 
-    if (rawFrame === 'video') {
-      located.shot.videoPrompt = prompt;
-      if (motionDirective !== undefined) located.shot.motionDirective = motionDirective;
-      if (dynamicDirective !== undefined) located.shot.dynamicDirective = dynamicDirective;
-      if (focusDirective !== undefined) located.shot.focusDirective = focusDirective;
-    } else if (rawFrame === 'last') {
-      located.shot.lastFramePrompt = prompt;
-      if (cameraDirective !== undefined) located.shot.lastFrameCameraDirective = cameraDirective;
-      if (colorDirective !== undefined) located.shot.lastFrameColorDirective = colorDirective;
-      if (poseDirective !== undefined) located.shot.lastFramePoseDirective = poseDirective;
-      const versions = readFrameVersions(located.shot, 'last');
-      const active = activeFrameUrl(located.shot, 'last');
-      const activeVersion = versions.find((v) => v.imageUrl?.split('?')[0] === active);
-      if (activeVersion) activeVersion.prompt = prompt;
-      located.shot[frameVersionsKey('last')] = versions;
-    } else {
-      located.shot.firstFramePrompt = prompt;
-      if (cameraDirective !== undefined) {
-        located.shot.firstFrameCameraDirective = cameraDirective;
-        located.shot.cameraDirective = cameraDirective;
+    // 服务端边界兜底：外部若仍提交 @实体名，统一规约为全链路规范的 {实体名}
+    const prompt =
+      typeof rawPrompt === 'string'
+        ? normalizeAtMentionsToBraces(rawPrompt, store.getArtifact<any>(projectId, 'lookdev_entities'))
+        : undefined;
+
+    if (typeof prompt === 'string') {
+      if (rawFrame === 'video') {
+        located.shot.videoPrompt = prompt;
+        if (motionDirective !== undefined) located.shot.motionDirective = motionDirective;
+        if (dynamicDirective !== undefined) located.shot.dynamicDirective = dynamicDirective;
+        if (focusDirective !== undefined) located.shot.focusDirective = focusDirective;
+      } else if (rawFrame === 'last') {
+        located.shot.lastFramePrompt = prompt;
+        if (cameraDirective !== undefined) located.shot.lastFrameCameraDirective = cameraDirective;
+        if (colorDirective !== undefined) located.shot.lastFrameColorDirective = colorDirective;
+        if (poseDirective !== undefined) located.shot.lastFramePoseDirective = poseDirective;
+        const versions = readFrameVersions(located.shot, 'last');
+        const active = activeFrameUrl(located.shot, 'last');
+        const activeVersion = versions.find((v) => v.imageUrl?.split('?')[0] === active);
+        if (activeVersion) activeVersion.prompt = prompt;
+        located.shot[frameVersionsKey('last')] = versions;
+      } else {
+        const gKey = typeof guideKey === 'string' && guideKey.trim() ? guideKey.trim() : '1';
+        located.shot.guideFrames = located.shot.guideFrames || {};
+        located.shot.guideFrames[gKey] = {
+          ...(located.shot.guideFrames[gKey] || {}),
+          prompt,
+        };
+        if (gKey === '1') {
+          located.shot.firstFramePrompt = prompt;
+          if (cameraDirective !== undefined) {
+            located.shot.firstFrameCameraDirective = cameraDirective;
+            located.shot.cameraDirective = cameraDirective;
+          }
+          if (colorDirective !== undefined) {
+            located.shot.firstFrameColorDirective = colorDirective;
+            located.shot.colorDirective = colorDirective;
+          }
+          if (poseDirective !== undefined) {
+            located.shot.firstFramePoseDirective = poseDirective;
+            located.shot.poseDirective = poseDirective;
+          }
+          const versions = readFrameVersions(located.shot, 'first');
+          const active = activeFrameUrl(located.shot, 'first');
+          const activeVersion = versions.find((v) => v.imageUrl?.split('?')[0] === active);
+          if (activeVersion) activeVersion.prompt = prompt;
+          located.shot[frameVersionsKey('first')] = versions;
+        }
       }
-      if (colorDirective !== undefined) {
-        located.shot.firstFrameColorDirective = colorDirective;
-        located.shot.colorDirective = colorDirective;
-      }
-      if (poseDirective !== undefined) {
-        located.shot.firstFramePoseDirective = poseDirective;
-        located.shot.poseDirective = poseDirective;
-      }
-      const versions = readFrameVersions(located.shot, 'first');
-      const active = activeFrameUrl(located.shot, 'first');
-      const activeVersion = versions.find((v) => v.imageUrl?.split('?')[0] === active);
-      if (activeVersion) activeVersion.prompt = prompt;
-      located.shot[frameVersionsKey('first')] = versions;
     }
 
     persistClips(projectId, located.clips);
@@ -240,29 +256,38 @@ export const updateShotPrompt = (req: Request, res: Response) => {
       let canvasUpdated = false;
       for (const node of Object.values<any>(canvas.nodes)) {
         if (node.shotId !== shotId && node.id !== `node_${shotId}`) continue;
-        if (rawFrame === 'video') {
-          node.videoPrompt = prompt;
-          if (motionDirective !== undefined) node.motionDirective = motionDirective;
-          if (dynamicDirective !== undefined) node.dynamicDirective = dynamicDirective;
-          if (focusDirective !== undefined) node.focusDirective = focusDirective;
-        } else if (rawFrame === 'last') {
-          node.lastFramePrompt = prompt;
-          if (cameraDirective !== undefined) node.lastFrameCameraDirective = cameraDirective;
-          if (colorDirective !== undefined) node.lastFrameColorDirective = colorDirective;
-          if (poseDirective !== undefined) node.lastFramePoseDirective = poseDirective;
-        } else {
-          node.firstFramePrompt = prompt;
-          if (cameraDirective !== undefined) {
-            node.firstFrameCameraDirective = cameraDirective;
-            node.cameraDirective = cameraDirective;
-          }
-          if (colorDirective !== undefined) {
-            node.firstFrameColorDirective = colorDirective;
-            node.colorDirective = colorDirective;
-          }
-          if (poseDirective !== undefined) {
-            node.firstFramePoseDirective = poseDirective;
-            node.poseDirective = poseDirective;
+        if (generationMode === 'ref2v' || generationMode === 'addguide') {
+          node.generationMode = generationMode;
+        }
+        if (typeof prompt === 'string') {
+          if (rawFrame === 'video') {
+            node.videoPrompt = prompt;
+            if (motionDirective !== undefined) node.motionDirective = motionDirective;
+            if (dynamicDirective !== undefined) node.dynamicDirective = dynamicDirective;
+            if (focusDirective !== undefined) node.focusDirective = focusDirective;
+          } else if (rawFrame === 'last') {
+            node.lastFramePrompt = prompt;
+            if (cameraDirective !== undefined) node.lastFrameCameraDirective = cameraDirective;
+            if (colorDirective !== undefined) node.lastFrameColorDirective = colorDirective;
+            if (poseDirective !== undefined) node.lastFramePoseDirective = poseDirective;
+          } else {
+            node.guideFrames = located.shot.guideFrames;
+            const gKey = typeof guideKey === 'string' && guideKey.trim() ? guideKey.trim() : '1';
+            if (gKey === '1') {
+              node.firstFramePrompt = prompt;
+              if (cameraDirective !== undefined) {
+                node.firstFrameCameraDirective = cameraDirective;
+                node.cameraDirective = cameraDirective;
+              }
+              if (colorDirective !== undefined) {
+                node.firstFrameColorDirective = colorDirective;
+                node.colorDirective = colorDirective;
+              }
+              if (poseDirective !== undefined) {
+                node.firstFramePoseDirective = poseDirective;
+                node.poseDirective = poseDirective;
+              }
+            }
           }
         }
         if (continuityMode !== undefined) {
@@ -277,7 +302,7 @@ export const updateShotPrompt = (req: Request, res: Response) => {
     }
 
     // 记账：提示词更新（基于内容指纹感知真实变动，内容未改时不刷时间戳）
-    if (rawFrame !== 'video') {
+    if (rawFrame !== 'video' && typeof prompt === 'string') {
       recordShotPromptUpdated(projectId, [shotId], { [shotId]: prompt });
     }
 
@@ -415,7 +440,7 @@ export const updateShootingScript = async (req: Request, res: Response) => {
           durationSec: beat.estimatedSeconds || 4,
           shotType: 'MEDIUM_SHOT',
           cameraMovement: 'locked-off',
-          generationMode: 'ref2v',
+          generationMode: old.generationMode === 'addguide' ? 'addguide' : 'ref2v',
           characters: beat.characterIds || [],
           items: beat.itemIds || [],
           sceneSubject: beat.actionDescription,

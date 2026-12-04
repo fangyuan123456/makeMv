@@ -10,12 +10,12 @@ import {
   ShootingScriptTool,
   buildShootingScriptPrompt,
   buildShootingScriptModifyPrompt,
-} from '../src/tools/film-production/shooting-script-tool/index.js';
+} from '../src/tools/film-production/storyboard/shooting-script-tool/index.js';
 import {
   ShotMotionPromptTool,
   buildShotMotionPromptPrompt,
   buildShotMotionModifierPrompt,
-} from '../src/tools/film-production/shot-motion-prompt-tool/index.js';
+} from '../src/tools/film-production/storyboard/shot-motion-prompt-tool/index.js';
 import {
   ShotMotionPlanSchema,
   ShotMotionNextPlanSchema,
@@ -23,11 +23,11 @@ import {
   extractLastCameraBeat,
   mergeSpatialState,
   formatSpatialStateToText,
-} from '../src/tools/film-production/shot-motion-prompt-tool/steps/01-motion-prompt/schema.js';
+} from '../src/tools/film-production/storyboard/shot-motion-prompt-tool/steps/01-motion-prompt/schema.js';
 import {
   buildShotMotionSystemPrompt,
   buildUpstreamEndingStatePrompt,
-} from '../src/tools/film-production/shot-motion-prompt-tool/steps/01-motion-prompt/prompt.js';
+} from '../src/tools/film-production/storyboard/shot-motion-prompt-tool/steps/01-motion-prompt/prompt.js';
 
 describe('Storyboard Pipeline SSOT (Shooting Script & Shot Motion Prompt)', () => {
   it('1. ShootingScriptTool 一步到位生成时空环境锁与全量原子镜头台本', () => {

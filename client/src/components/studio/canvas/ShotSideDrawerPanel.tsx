@@ -8,12 +8,13 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import type { CanvasShotNode, ProjectData, TaskRecord } from '../../../types/index.js';
 import type { MediaLightboxItem } from '../stages/visual/MediaLightboxModal.js';
 import { ShotScriptCard } from './ShotScriptCard.js';
 import { TiptapMentionEditor } from './TiptapMentionEditor.js';
 import { toMentionText, toStorageText } from './EntityMentionText.js';
-import { updateShotPrompt } from '../../../lib/api.js';
+import { runTask, selectShotVersion, updateShotPrompt } from '../../../lib/api.js';
 
 interface ShotSideDrawerPanelProps {
   node: CanvasShotNode;
@@ -49,11 +50,15 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
   onEnlargeMedia,
 }) => {
   const [activeTab, setActiveTab] = useState<'script' | 'prompt'>('script');
+  const [showKeyframeModal, setShowKeyframeModal] = useState(false);
+  const [activeGuideKey, setActiveGuideKey] = useState<string>('1');
   const [customPrompt, setCustomPrompt] = useState('');
+  const [customFirstFramePrompt, setCustomFirstFramePrompt] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [isSavingPrompt, setIsSavingPrompt] = useState(false);
   const [savePromptSuccess, setSavePromptSuccess] = useState(false);
   const [savePromptError, setSavePromptError] = useState<string | null>(null);
+  const [isSavingMode, setIsSavingMode] = useState(false);
 
   const lookdevEntities = useMemo(() => {
     return (
@@ -64,22 +69,120 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
     );
   }, [projectData]);
 
+  const generationMode: 'ref2v' | 'addguide' =
+    node.generationMode === 'addguide' ? 'addguide' : 'ref2v';
+
+  const promptEditorEntities = useMemo(() => {
+    if (generationMode !== 'addguide') return lookdevEntities;
+    const headKeys = new Set<string>(['1']);
+    const tailKeys = new Set<string>(['1']);
+    for (const k of Object.keys(node.guideFrames || {})) {
+      if (!k) continue;
+      if (k.startsWith('tail_')) {
+        const num = k.slice(5);
+        if (num) tailKeys.add(num);
+      } else {
+        headKeys.add(k);
+      }
+    }
+    const promptMatches = Array.from(
+      String(node.videoPrompt || '').matchAll(/\{(首|尾)帧图(\d*)\}|[@＠](首|尾)帧图(\d*)/g)
+    );
+    for (const m of promptMatches) {
+      const kind = m[1] || m[3];
+      const num = m[2] || m[4] || '1';
+      if (kind === '尾') {
+        tailKeys.add(num);
+      } else {
+        headKeys.add(num);
+      }
+    }
+    const shotMatches = Array.from(String(node.videoPrompt || '').matchAll(/镜头(\d+)[：:]/g));
+    for (const m of shotMatches) {
+      if (m[1]) {
+        headKeys.add(m[1]);
+        tailKeys.add(m[1]);
+      }
+    }
+    const maxHeadKey = Math.max(1, ...Array.from(headKeys).map((k) => parseInt(k, 10) || 1));
+    headKeys.add(String(maxHeadKey + 1));
+    const maxTailKey = Math.max(1, ...Array.from(tailKeys).map((k) => parseInt(k, 10) || 1));
+    tailKeys.add(String(maxTailKey + 1));
+
+    const headGuides = Array.from(headKeys)
+      .sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0))
+      .map((k) => {
+        const slot = node.guideFrames?.[k];
+        const imageUrl = slot?.imageUrl || (k === '1' ? node.keyframeUrl : undefined);
+        const promptZh = slot?.prompt || (k === '1' ? node.firstFramePrompt : undefined);
+        return {
+          id: `shot_guide_${k}`,
+          name: `首帧图${k}`,
+          imageUrl,
+          promptZh,
+        };
+      });
+
+    const tailGuides = Array.from(tailKeys)
+      .sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0))
+      .map((k) => {
+        const slot = node.guideFrames?.[`tail_${k}`];
+        return {
+          id: `shot_tail_guide_${k}`,
+          name: `尾帧图${k}`,
+          imageUrl: slot?.imageUrl,
+          promptZh: slot?.prompt,
+        };
+      });
+
+    return {
+      ...(lookdevEntities || {}),
+      guides: [...headGuides, ...tailGuides],
+    };
+  }, [lookdevEntities, generationMode, node.keyframeUrl, node.firstFramePrompt, node.guideFrames, node.videoPrompt]);
+
+  const isActiveTailGuide = activeGuideKey.startsWith('tail_');
+  const activeGuideNum = isActiveTailGuide ? activeGuideKey.slice(5) : activeGuideKey;
+  const activeGuideLabel = `${isActiveTailGuide ? '尾帧图' : '首帧图'}${activeGuideNum}`;
+  const activeGuideShort = isActiveTailGuide ? '尾帧' : '首帧';
+
+  const activeGuideSlot = node.guideFrames?.[activeGuideKey];
+  const activeGuideImageUrl =
+    activeGuideSlot?.imageUrl || (activeGuideKey === '1' ? node.keyframeUrl : undefined);
+  const activeGuideSavedPrompt =
+    activeGuideSlot?.prompt || (activeGuideKey === '1' ? node.firstFramePrompt || '' : '');
+  const activeGuideVersions =
+    activeGuideSlot?.versions || (activeGuideKey === '1' ? node.firstFrameVersions : undefined);
+  const hasAnyGuideImage = Boolean(
+    node.keyframeUrl || Object.values(node.guideFrames || {}).some((g) => Boolean(g?.imageUrl))
+  );
+
   // 同步当前选中节点的数据（自动把实体全名转换为 @提及 微胶囊）
   useEffect(() => {
     setCustomPrompt(
-      toMentionText((node.videoPrompt || '').replace(/[@＠]{2,}/g, '@'), lookdevEntities)
+      toMentionText((node.videoPrompt || '').replace(/[@＠]{2,}/g, '@'), promptEditorEntities)
+    );
+    setCustomFirstFramePrompt(
+      toMentionText((activeGuideSavedPrompt || '').replace(/[@＠]{2,}/g, '@'), lookdevEntities)
     );
     setSelectedTaskId(node.activeTaskId || node.candidateTaskIds?.[0] || null);
     setSavePromptError(null);
-  }, [node.id, node.videoPrompt, node.activeTaskId, node.candidateTaskIds, lookdevEntities]);
+  }, [node.id, node.videoPrompt, activeGuideSavedPrompt, node.activeTaskId, node.candidateTaskIds, lookdevEntities, promptEditorEntities]);
 
   // 存储形态统一为 {实体名}：旧数据（纯全名）经 toMentionText → toStorageText 规约后再比较，打字/还原判定与服务端一致
   const normalizedOriginalPrompt = toStorageText(
-    toMentionText((node.videoPrompt || '').replace(/[@＠]{2,}/g, '@'), lookdevEntities),
+    toMentionText((node.videoPrompt || '').replace(/[@＠]{2,}/g, '@'), promptEditorEntities),
+    promptEditorEntities
+  ).trim();
+  const normalizedCurrentPrompt = toStorageText(customPrompt, promptEditorEntities).trim();
+  const isPromptModified = normalizedCurrentPrompt !== normalizedOriginalPrompt;
+
+  const normalizedOriginalFirstPrompt = toStorageText(
+    toMentionText((activeGuideSavedPrompt || '').replace(/[@＠]{2,}/g, '@'), lookdevEntities),
     lookdevEntities
   ).trim();
-  const normalizedCurrentPrompt = toStorageText(customPrompt, lookdevEntities).trim();
-  const isPromptModified = normalizedCurrentPrompt !== normalizedOriginalPrompt;
+  const normalizedCurrentFirstPrompt = toStorageText(customFirstFramePrompt, lookdevEntities).trim();
+  const isFirstPromptModified = normalizedCurrentFirstPrompt !== normalizedOriginalFirstPrompt;
 
   const handleSavePrompt = async () => {
     const sid = node.shotId || node.id;
@@ -102,6 +205,141 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
     }
   };
 
+  const handleSaveFirstPrompt = async () => {
+    const sid = node.shotId || node.id;
+    if (!projectId || !sid) return;
+    setIsSavingPrompt(true);
+    setSavePromptError(null);
+    try {
+      await updateShotPrompt(projectId, sid, 'first', normalizedCurrentFirstPrompt, {
+        guideKey: activeGuideKey,
+      });
+      onNodeUpdate({
+        ...node,
+        guideFrames: {
+          ...(node.guideFrames || {}),
+          [activeGuideKey]: {
+            ...(node.guideFrames?.[activeGuideKey] || {}),
+            prompt: normalizedCurrentFirstPrompt,
+          },
+        },
+        ...(activeGuideKey === '1' ? { firstFramePrompt: normalizedCurrentFirstPrompt } : {}),
+      });
+      onRefreshProject?.();
+      setSavePromptSuccess(true);
+      setTimeout(() => setSavePromptSuccess(false), 2000);
+    } catch (err: any) {
+      setSavePromptError(err?.message || '保存首帧提示词失败');
+    } finally {
+      setIsSavingPrompt(false);
+    }
+  };
+
+  const handleSwitchGenerationMode = async (nextMode: 'ref2v' | 'addguide') => {
+    const sid = node.shotId || node.id;
+    if (!projectId || !sid || nextMode === generationMode) return;
+    setIsSavingMode(true);
+    setSavePromptError(null);
+    try {
+      let nextStoragePrompt = normalizedCurrentPrompt;
+      if (nextMode === 'addguide') {
+        const hasGuide = /\{(?:首|尾)帧图\d*\}|[@＠](?:首|尾)帧图\d*/.test(nextStoragePrompt);
+        if (!hasGuide && nextStoragePrompt) {
+          if (/镜头\d+[：:]/.test(nextStoragePrompt)) {
+            let autoIdx = 0;
+            nextStoragePrompt = nextStoragePrompt.replace(
+              /(镜头(\d+)[：:][^\n]*)/g,
+              (_m, line, num) => {
+                autoIdx += 1;
+                const k = num || String(autoIdx);
+                return `${line}\n{首帧图${k}}`;
+              }
+            );
+          } else {
+            nextStoragePrompt = `{首帧图1}\n${nextStoragePrompt}`;
+          }
+        }
+      } else {
+        nextStoragePrompt = nextStoragePrompt
+          .replace(/(?:^|\n)[ \t]*(?:\{(?:首|尾)帧图\d*\}|[@＠](?:首|尾)帧图\d*)[ \t]*(?=\n|$)/g, '')
+          .replace(/(?:\{(?:首|尾)帧图\d*\}|[@＠](?:首|尾)帧图\d*)[ \t]*/g, '')
+          .trim();
+      }
+
+      await updateShotPrompt(
+        projectId,
+        sid,
+        'video',
+        nextStoragePrompt !== normalizedOriginalPrompt ? nextStoragePrompt : undefined,
+        { generationMode: nextMode }
+      );
+      onNodeUpdate({
+        ...node,
+        generationMode: nextMode,
+        ...(nextStoragePrompt !== normalizedOriginalPrompt ? { videoPrompt: nextStoragePrompt } : {}),
+      });
+      if (nextMode === 'addguide') {
+        setActiveTab('prompt');
+      }
+      onRefreshProject?.();
+    } catch (err: any) {
+      setSavePromptError(err?.message || '切换生成模式失败');
+    } finally {
+      setIsSavingMode(false);
+    }
+  };
+
+  const handleExtractFramePrompt = async () => {
+    const sid = node.shotId || node.id;
+    if (!projectId || !sid) return;
+    setSavePromptError(null);
+    try {
+      await runTask(projectId, 'film.shot_frame_prompt', {
+        clipId: node.clipId || clipId,
+        shotId: sid,
+        guideKey: activeGuideKey,
+      });
+      onRefreshProject?.();
+    } catch (err: any) {
+      setSavePromptError(err?.message || '推演首帧提示词失败');
+    }
+  };
+
+  const handleGenerateKeyframe = async () => {
+    const sid = node.shotId || node.id;
+    if (!projectId || !sid) return;
+    setSavePromptError(null);
+    try {
+      await runTask(projectId, 'film.shot_keyframe', {
+        clipId: node.clipId || clipId,
+        shotId: sid,
+        guideKey: activeGuideKey,
+        ...(normalizedCurrentFirstPrompt ? { customPrompt: normalizedCurrentFirstPrompt } : {}),
+        force: true,
+      });
+      onRefreshProject?.();
+    } catch (err: any) {
+      setSavePromptError(err?.message || '生成首帧图失败');
+    }
+  };
+
+  const handleSelectKeyframeVersion = async (versionId: string) => {
+    const sid = node.shotId || node.id;
+    if (!projectId || !sid) return;
+    try {
+      await selectShotVersion(projectId, sid, 'first', versionId);
+      const matched = node.firstFrameVersions?.find((v) => v.versionId === versionId);
+      onNodeUpdate({
+        ...node,
+        ...(matched?.imageUrl ? { keyframeUrl: matched.imageUrl } : {}),
+        selectedFirstFrameVersionId: versionId,
+      });
+      onRefreshProject?.();
+    } catch (err: any) {
+      setSavePromptError(err?.message || '切换首帧版本失败');
+    }
+  };
+
   const candidates = node.candidateTaskIds || [];
   const selectedTask = useMemo(
     () => tasks.find((t) => t.taskId === selectedTaskId),
@@ -117,6 +355,20 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
     (t) =>
       (t.status === 'running' || t.status === 'pending') &&
       t.toolName === 'film.shot_motion_prompt' &&
+      t.input?.shotId === node.shotId
+  );
+
+  const isExtractingFramePrompt = tasks.some(
+    (t) =>
+      (t.status === 'running' || t.status === 'pending') &&
+      t.toolName === 'film.shot_frame_prompt' &&
+      t.input?.shotId === node.shotId
+  );
+
+  const isRenderingKeyframe = tasks.some(
+    (t) =>
+      (t.status === 'running' || t.status === 'pending') &&
+      t.toolName === 'film.shot_keyframe' &&
       t.input?.shotId === node.shotId
   );
 
@@ -229,6 +481,34 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
           </span>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80">
+              <button
+                type="button"
+                disabled={isSavingMode || isRenderingVideo}
+                onClick={() => handleSwitchGenerationMode('ref2v')}
+                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition ${
+                  generationMode === 'ref2v'
+                    ? 'bg-white text-indigo-700 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+                title="直接使用角色与场景定妆图生成视频"
+              >
+                Ref2V直出
+              </button>
+              <button
+                type="button"
+                disabled={isSavingMode || isRenderingVideo}
+                onClick={() => handleSwitchGenerationMode('addguide')}
+                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition ${
+                  generationMode === 'addguide'
+                    ? 'bg-white text-violet-700 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+                title="先生成首帧图，再用 AddGuide 钉第0帧驱动视频"
+              >
+                首帧驱动
+              </button>
+            </div>
             <span className="text-[11px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
               {node.durationSec || 4}s
             </span>
@@ -282,12 +562,25 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
 
           <button
             type="button"
-            disabled={isBusy || isRenderingVideo}
+            disabled={isBusy || isRenderingVideo || (generationMode === 'addguide' && !hasAnyGuideImage)}
             onClick={() => onRenderVideo(node, normalizedCurrentPrompt || undefined)}
             className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition disabled:opacity-50 flex items-center justify-center gap-1.5"
+            title={
+              generationMode === 'addguide' && !hasAnyGuideImage
+                ? '首帧驱动模式下请先点击提示词中的 @首帧图 生成引导图'
+                : undefined
+            }
           >
             <span>🎬</span>
-            <span>{isRenderingVideo ? '生成中...' : node.videoUrl ? '重新生成视频' : '生成视频'}</span>
+            <span>
+              {isRenderingVideo
+                ? '生成中...'
+                : generationMode === 'addguide' && !hasAnyGuideImage
+                ? '请先出首帧'
+                : node.videoUrl
+                ? '重新生成视频'
+                : '生成视频'}
+            </span>
           </button>
         </div>
       </div>
@@ -387,29 +680,50 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
 
             <div className="flex items-center justify-between">
               <label className="text-xs font-bold text-slate-800">
-                H3 Ref2V 视频动态提示词
+                {generationMode === 'addguide' ? 'H3 首帧驱动动态提示词' : 'H3 Ref2V 视频动态提示词'}
               </label>
-              <button
-                type="button"
-                onClick={() =>
-                  setCustomPrompt(
-                    toMentionText((node.videoPrompt || '').replace(/[@＠]{2,}/g, '@'), lookdevEntities)
-                  )
-                }
-                className="text-[11px] text-slate-400 hover:text-slate-600"
-              >
-                还原已保存词
-              </button>
+              <div className="flex items-center gap-2">
+                {generationMode === 'addguide' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowKeyframeModal(true)}
+                    className="text-[11px] font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 px-2 py-0.5 rounded-md border border-violet-200/80 transition"
+                  >
+                    🖼️ {node.keyframeUrl ? '编辑首帧图' : '生成首帧图'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCustomPrompt(
+                      toMentionText((node.videoPrompt || '').replace(/[@＠]{2,}/g, '@'), promptEditorEntities)
+                    )
+                  }
+                  className="text-[11px] text-slate-400 hover:text-slate-600"
+                >
+                  还原已保存词
+                </button>
+              </div>
             </div>
 
             <div className={isExtractingPrompt || isRenderingVideo ? 'pointer-events-none opacity-65 transition-opacity' : ''}>
               <TiptapMentionEditor
+                key={`${node.id}-${generationMode}-${JSON.stringify(
+                  promptEditorEntities?.guides?.map((g: any) => `${g.name}:${g.imageUrl || ''}`) || []
+                )}`}
                 value={customPrompt}
                 onChange={(val) => setCustomPrompt(val)}
-                entities={lookdevEntities}
+                entities={promptEditorEntities}
+                onGuideClick={(guideName) => {
+                  const isTail = guideName.startsWith('尾帧图');
+                  const kMatch = guideName.match(/(\d+)/);
+                  const num = kMatch?.[1] || '1';
+                  setActiveGuideKey(isTail ? `tail_${num}` : num);
+                  setShowKeyframeModal(true);
+                }}
                 minRows={9}
                 isModified={isPromptModified}
-                placeholder="点击上方“推演提示词”自动生成，或输入 @ 快速插入角色/场景/道具并编辑「人物站位 + 时间戳多机位」视频提示词..."
+                placeholder="点击上方“推演提示词”自动生成，或输入 @ 快速插入角色/场景/道具/首帧图并编辑视频提示词..."
               />
             </div>
 
@@ -419,6 +733,149 @@ export const ShotSideDrawerPanel: React.FC<ShotSideDrawerPanelProps> = ({
           </div>
         )}
       </div>
+
+      {showKeyframeModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setShowKeyframeModal(false)}
+          >
+          <div
+            className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
+              <div className="flex items-center gap-2">
+                <span>🖼️</span>
+                <h4 className="text-sm font-bold text-slate-800">
+                  {node.title} · {activeGuideLabel}（AddGuide）
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowKeyframeModal(false)}
+                className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-200/60 hover:text-slate-700 flex items-center justify-center text-sm font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3">
+              <div className="aspect-video rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center">
+                {activeGuideImageUrl ? (
+                  <img
+                    src={activeGuideImageUrl}
+                    alt={`${node.title} ${activeGuideLabel}`}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="text-xs text-slate-400 flex flex-col items-center gap-1">
+                    <span className="text-2xl opacity-60">🖼️</span>
+                    <span>尚未生成{activeGuideLabel}</span>
+                  </div>
+                )}
+              </div>
+
+              {activeGuideKey === '1' && activeGuideVersions && activeGuideVersions.length > 1 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {activeGuideVersions.map((v, idx) => {
+                    const isActive =
+                      node.selectedFirstFrameVersionId === v.versionId ||
+                      activeGuideImageUrl?.split('?')[0] === v.imageUrl?.split('?')[0];
+                    return (
+                      <button
+                        key={v.versionId}
+                        type="button"
+                        onClick={() => handleSelectKeyframeVersion(v.versionId)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition shrink-0 ${
+                          isActive
+                            ? 'bg-violet-600 text-white border-violet-600'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        首帧 v{idx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isBusy || isExtractingFramePrompt || isRenderingKeyframe}
+                  onClick={handleExtractFramePrompt}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs font-semibold border border-slate-200 transition disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <span>✨</span>
+                  <span>
+                    {isExtractingFramePrompt
+                      ? '推演中...'
+                      : activeGuideSavedPrompt
+                        ? `重推${activeGuideShort}词`
+                        : `推演${activeGuideShort}词`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy || isRenderingKeyframe}
+                  onClick={handleGenerateKeyframe}
+                  className="px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <span>🖼️</span>
+                  <span>
+                    {isRenderingKeyframe
+                      ? '出图中...'
+                      : activeGuideImageUrl
+                        ? `重抽${activeGuideLabel}`
+                        : `生成${activeGuideLabel}`}
+                  </span>
+                </button>
+              </div>
+
+              {isFirstPromptModified && (
+                <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
+                  <span className="text-[11px] font-medium">{activeGuideShort}提示词已修改</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomFirstFramePrompt(
+                          toMentionText((activeGuideSavedPrompt || '').replace(/[@＠]{2,}/g, '@'), lookdevEntities)
+                        )
+                      }
+                      className="px-2 py-0.5 rounded-md border border-amber-200 bg-white text-[11px] font-medium text-amber-800"
+                    >
+                      ↺ 还原
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingPrompt}
+                      onClick={handleSaveFirstPrompt}
+                      className="px-2.5 py-0.5 rounded-md bg-amber-600 text-[11px] font-semibold text-white"
+                    >
+                      {isSavingPrompt ? '保存中...' : '💾 保存'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className={isExtractingFramePrompt || isRenderingKeyframe ? 'pointer-events-none opacity-65' : ''}>
+                <TiptapMentionEditor
+                  value={customFirstFramePrompt}
+                  onChange={(val) => setCustomFirstFramePrompt(val)}
+                  entities={lookdevEntities}
+                  minRows={5}
+                  isModified={isFirstPromptModified}
+                  placeholder="点击“推演首帧词”生成第0帧构图描述，或输入 @ 引用角色与场景定妆图..."
+                />
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </aside>
   );
 };

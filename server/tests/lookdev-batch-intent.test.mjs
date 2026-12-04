@@ -82,7 +82,7 @@ test('Lookdev operations Plan proposal is properly validated and approved', () =
 test('asset modification intent accepts deleting an item', async () => {
   const store = ProjectStore.getInstance();
   const getArtifact = store.getArtifact;
-  const { assetManifestTool } = await import('../dist/tools/film-production/asset-manifest-tool/index.js');
+  const { assetManifestTool } = await import('../dist/tools/film-production/lookdev/asset-manifest-tool/index.js');
   store.getArtifact = (_projectId, name) =>
     name === 'lookdev_entities'
       ? {
@@ -190,7 +190,7 @@ test('one Plan approval dispatches all operations bound to a single parent messa
 });
 
 test('atomic Lookdev tool renders each entity kind individually with proper aspect ratios', async () => {
-  const { lookdevTool } = await import('../dist/tools/film-production/lookdev-tool/index.js');
+  const { lookdevTool } = await import('../dist/tools/film-production/lookdev/lookdev-tool/index.js');
   const { imageGenerateTool } = await import('../dist/tools/media/image-generate.tool.js');
   const store = ProjectStore.getInstance();
   const originalGetArtifact = store.getArtifact;

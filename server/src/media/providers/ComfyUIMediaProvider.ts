@@ -279,8 +279,15 @@ export class ComfyUITopologyInjector {
     const list = Array.isArray(imageFilenames) ? imageFilenames : [imageFilenames];
     if (list.length === 0) return;
 
+    const guideLoadIds = new Set<string>();
+    for (const node of Object.values(workflow)) {
+      if (node?.class_type === 'MiniMaxH3AddGuide' && Array.isArray(node.inputs?.image)) {
+        guideLoadIds.add(String(node.inputs.image[0]));
+      }
+    }
+
     const loadEntries = Object.entries(workflow)
-      .filter(([, n]) => n?.class_type === 'LoadImage' && n.inputs)
+      .filter(([id, n]) => n?.class_type === 'LoadImage' && n.inputs && !guideLoadIds.has(id))
       .sort(([a], [b]) => Number(a) - Number(b));
     if (loadEntries.length === 0) return;
 
@@ -371,6 +378,85 @@ export class ComfyUITopologyInjector {
       }
     }
   }
+
+  /**
+   * 拓扑注入单个或多个 MiniMaxH3AddGuide 引导帧（串联 CONDITIONING，不干扰 Ref2V 的 LoadImage 参考图列表）
+   */
+  public static injectGuideImages(
+    workflow: Record<string, any>,
+    guides: Array<{ filename: string; frameIdx: number }>
+  ): boolean {
+    if (!guides || guides.length === 0) return false;
+    const baseEntry = Object.entries(workflow).find(
+      ([, n]) => n?.class_type === 'MiniMaxH3AddGuide' && n.inputs
+    );
+    if (!baseEntry) return false;
+
+    const [baseGuideId, baseGuideNode] = baseEntry;
+    const baseLoadId = Array.isArray(baseGuideNode.inputs.image)
+      ? String(baseGuideNode.inputs.image[0])
+      : undefined;
+    const vaeLink = baseGuideNode.inputs.vae;
+    const latentLink = baseGuideNode.inputs.latent;
+
+    let maxNumericId = Object.keys(workflow).reduce((max, k) => {
+      const n = /^\d+$/.test(k) ? parseInt(k, 10) : 0;
+      return Math.max(max, n);
+    }, 0);
+
+    // 第 1 个引导帧复用模板自带的 AddGuide 与 LoadImage 节点
+    baseGuideNode.inputs.frame_idx = guides[0].frameIdx;
+    if (baseLoadId && workflow[baseLoadId]?.inputs) {
+      workflow[baseLoadId].inputs.image = guides[0].filename;
+    }
+
+    let lastCondOut: [string, number] = [baseGuideId, 0];
+
+    // 后续引导帧按时间轴顺序串联新的 LoadImage + MiniMaxH3AddGuide
+    for (let i = 1; i < guides.length; i++) {
+      maxNumericId += 1;
+      const loadId = String(maxNumericId);
+      workflow[loadId] = {
+        class_type: 'LoadImage',
+        inputs: { image: guides[i].filename },
+      };
+
+      maxNumericId += 1;
+      const guideId = String(maxNumericId);
+      workflow[guideId] = {
+        class_type: 'MiniMaxH3AddGuide',
+        inputs: {
+          frame_idx: guides[i].frameIdx,
+          positive: lastCondOut,
+          latent: latentLink,
+          vae: vaeLink,
+          image: [loadId, 0],
+        },
+      };
+      lastCondOut = [guideId, 0];
+    }
+
+    // 将 KSampler.positive 指向串联后的最后一个 AddGuide 输出
+    for (const node of Object.values(workflow)) {
+      if (
+        (node?.class_type === 'KSampler' || node?.class_type === 'KSamplerAdvanced') &&
+        node.inputs &&
+        'positive' in node.inputs
+      ) {
+        node.inputs.positive = lastCondOut;
+      }
+    }
+
+    return true;
+  }
+
+  public static injectGuideImage(
+    workflow: Record<string, any>,
+    imageFilename: string,
+    frameIdx: number = 0
+  ): boolean {
+    return this.injectGuideImages(workflow, [{ filename: imageFilename, frameIdx }]);
+  }
 }
 
 export interface ComfyUIExecuteOptions {
@@ -381,6 +467,9 @@ export interface ComfyUIExecuteOptions {
   size?: string;
   denoise?: number;
   referenceImages?: string[];
+  guideImage?: string;
+  guideFrameIdx?: number;
+  guideFrames?: Array<{ imageUrl: string; frameIdx: number }>;
   abortSignal?: AbortSignal;
 }
 
@@ -512,10 +601,19 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
   }
 
   /**
-   * 通用生视频 (MiniMax H3 多图全能参考直出 Ref2V，时长支持 5~15s)
+   * 通用生视频 (MiniMax H3 多图全能参考直出 Ref2V / 首帧引导 AddGuide，时长支持 5~15s)
    */
   public async generateVideo(prompt: string, options?: VideoGenerationOptions): Promise<string> {
-    const templateName = 'comfyui_h3_ref2v_6step.json';
+    const explicitGuides = (options?.guideFrames || []).filter((g) => g?.imageUrl?.trim());
+    const firstFrameImageUrl = options?.firstFrameImageUrl?.trim();
+    const effectiveGuides =
+      explicitGuides.length > 0
+        ? explicitGuides.map((g) => ({ imageUrl: g.imageUrl.trim(), frameIdx: g.frameIdx ?? 0 }))
+        : firstFrameImageUrl
+          ? [{ imageUrl: firstFrameImageUrl, frameIdx: 0 }]
+          : [];
+    const useAddGuide = options?.mode === 'addguide' && effectiveGuides.length > 0;
+    const templateName = useAddGuide ? 'comfyui_h3_addguide_6step.json' : 'comfyui_h3_ref2v_6step.json';
     const templatePath = this.resolveTemplatePath(templateName);
     if (!fs.existsSync(templatePath)) {
       throw new Error(`[ComfyUIMediaProvider] 未找到生视频工作流模板: ${templatePath}`);
@@ -527,6 +625,9 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
     let referenceImages = (options?.referenceImageUrls || []).filter((u) => typeof u === 'string' && u.trim().length > 0);
     if (referenceImages.length === 0 && options?.referenceImageUrl) {
       referenceImages = [options.referenceImageUrl];
+    }
+    if (referenceImages.length === 0 && useAddGuide && effectiveGuides.length > 0) {
+      referenceImages = [effectiveGuides[0].imageUrl];
     }
     if (referenceImages.length === 0) {
       throw new Error('[ComfyUIMediaProvider] 多图参考直出视频缺少参考图 (referenceImageUrls)');
@@ -558,11 +659,14 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
       }
     }
 
-    console.log(`[ComfyUIMediaProvider] 视频拓扑注入完成 (H3-Ref2V直出): 画幅=${targetWidth}x${targetHeight}, 时长=${durationSec}s, 帧数=${ref2vLength}@${fps}fps, 参考图数=${referenceImages.length}`);
+    console.log(
+      `[ComfyUIMediaProvider] 视频拓扑注入完成 (${useAddGuide ? 'H3-AddGuide首帧驱动' : 'H3-Ref2V直出'}): 画幅=${targetWidth}x${targetHeight}, 时长=${durationSec}s, 帧数=${ref2vLength}@${fps}fps, 参考图数=${referenceImages.length}`
+    );
 
     return this.executeWorkflow(workflow, 'video', {
       prompt: prompt || '电影镜头自然推进，人物动作连贯，写实物理速率，高质量运镜',
       referenceImages,
+      ...(useAddGuide ? { guideFrames: effectiveGuides } : {}),
       abortSignal: options?.abortSignal,
       requestId: options?.requestId || this.buildRequestId('video', prompt, options),
     });
@@ -646,6 +750,25 @@ export class ComfyUIMediaProvider implements IImageProvider, IVideoProvider {
           uploadedNames.push(uploadedName);
         }
         ComfyUITopologyInjector.injectReferenceImages(apiPrompt, uploadedNames);
+      }
+
+      // 1.5 若提供了 AddGuide 引导帧列表（或单张首帧），依次上传并串联 MiniMaxH3AddGuide
+      const guideInputs =
+        options?.guideFrames && options.guideFrames.length > 0
+          ? options.guideFrames
+          : options?.guideImage
+            ? [{ imageUrl: options.guideImage, frameIdx: options.guideFrameIdx ?? 0 }]
+            : [];
+      if (guideInputs.length > 0) {
+        const uploadedGuides: Array<{ filename: string; frameIdx: number }> = [];
+        for (const g of guideInputs) {
+          const uploadedGuideName = await this.uploadImage(g.imageUrl);
+          uploadedGuides.push({ filename: uploadedGuideName, frameIdx: g.frameIdx ?? 0 });
+        }
+        const guideOk = ComfyUITopologyInjector.injectGuideImages(apiPrompt, uploadedGuides);
+        if (!guideOk) {
+          throw new Error('[ComfyUIMediaProvider] 当前工作流缺少 MiniMaxH3AddGuide 节点，无法注入引导帧');
+        }
       }
 
       // 2. 注入提示词

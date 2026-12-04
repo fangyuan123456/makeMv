@@ -276,6 +276,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         firstFrameUpscale: shot.firstFrameUpscale,
         lastFrameUpscale: shot.lastFrameUpscale,
         firstFrameVersions: shot.firstFrameVersions,
+        guideFrames: shot.guideFrames,
         lastFrameVersions: shot.lastFrameVersions,
         generationMode: shot.generationMode,
         firstFramePrompt: shot.firstFramePrompt || shot.keyframePrompt || '',

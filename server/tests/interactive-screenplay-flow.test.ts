@@ -18,7 +18,7 @@ import { synthesizePrdStep } from '../src/tools/game-assembly/prd-tool/steps/02-
 import { compileStoryBundle } from '../src/tools/game-assembly/shared/story-compiler.js';
 import { StoryEngine } from '../src/tools/game-assembly/assembly-tool/steps/02-codegen/runtime/engine.js';
 import { RUNTIME_FILES } from '../src/tools/game-assembly/assembly-tool/steps/02-codegen/runtime-files.js';
-import { buildShootingScriptPrompt } from '../src/tools/film-production/shooting-script-tool/steps/01-shooting-script/prompt.js';
+import { buildShootingScriptPrompt } from '../src/tools/film-production/storyboard/shooting-script-tool/steps/01-shooting-script/prompt.js';
 import { DirectorIntentResolver } from '../src/director/intent/intent.js';
 import { taskStore } from '../src/task-engine/task-store.js';
 

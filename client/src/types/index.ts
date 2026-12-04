@@ -167,7 +167,7 @@ export interface CinematicShotOrder {
   durationSec: number;
   shotType: string;
   cameraMovement: string;
-  generationMode?: 'ref2v';
+  generationMode?: 'ref2v' | 'addguide';
   characters?: string[];
   items?: string[];
   // 视听工业级开放元数据体系 (SSOT，开放无边界)
@@ -428,12 +428,16 @@ export interface CanvasShotNode {
   firstFrameUpscale?: ImageUpscaleMeta;
   lastFrameUpscale?: ImageUpscaleMeta;
   firstFrameVersions?: ShotFrameVersion[];
+  guideFrames?: Record<
+    string,
+    { prompt?: string; imageUrl?: string; versions?: ShotFrameVersion[]; selectedVersionId?: string }
+  >;
   lastFrameVersions?: ShotFrameVersion[];
   videoVersions?: ShotVideoVersion[];
   selectedFirstFrameVersionId?: string;
   selectedLastFrameVersionId?: string;
   selectedVideoVersionId?: string;
-  generationMode?: 'ref2v';
+  generationMode?: 'ref2v' | 'addguide';
   firstFramePrompt?: string;
   lastFramePrompt?: string;
   videoPrompt?: string;

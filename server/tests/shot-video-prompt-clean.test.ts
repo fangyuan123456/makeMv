@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   formatVideoMotionPrompt,
   buildShotCinematographyPrompt,
-} from '../src/tools/film-production/shot-video-tool/steps/01-render/prompt.js';
+} from '../src/tools/film-production/storyboard/shot-video-tool/steps/01-render/prompt.js';
 
 describe('Shot Video Prompt Hardware Packaging (Decoupled)', () => {
   const pureMotion = '固定机位稳健构图，陈守夜拖着行李箱重心下沉，攥着家书的右手手指逐步收紧。';

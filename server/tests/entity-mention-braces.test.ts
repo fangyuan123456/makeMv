@@ -4,7 +4,7 @@ import { normalizeAtMentionsToBraces } from '../src/utils/entity-mention.js';
 import {
   compileRef2VVideoPrompt,
   findLastWideCameraMidpointSec,
-} from '../src/tools/film-production/shot-video-tool/steps/01-render/prompt.js';
+} from '../src/tools/film-production/storyboard/shot-video-tool/steps/01-render/prompt.js';
 import { ComfyUITopologyInjector } from '../src/media/providers/ComfyUIMediaProvider.js';
 import {
   compileMediaPrompt,
