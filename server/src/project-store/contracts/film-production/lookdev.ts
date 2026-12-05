@@ -28,11 +28,28 @@ export const LookdevVersionSchema = z.object({
 
 export type LookdevVersion = z.infer<typeof LookdevVersionSchema>;
 
-export const SpatialLayoutSchema = z.string().describe(
-  '场景客观三维相对拓扑蓝图（以核心地标为原点，连贯交代正面通路、左右翼立面及顶空光影的相对空间关系，纯文本自然语言，专供下游分镜拍摄视锥调度）'
-);
+export const SpatialLayoutSchema = z
+  .array(z.string())
+  .length(4)
+  .describe(
+    '顺时针4方位三维空间结构数组：[0]=前方(核心地标/默认定妆视角)，[1]=右侧，[2]=后方(入口/机位背后)，[3]=左侧'
+  );
 
 export type SpatialLayout = z.infer<typeof SpatialLayoutSchema>;
+
+/** 将 4 元顺时针空间数组格式化为可读文本 */
+export function formatSpatialLayoutText(layout?: SpatialLayout | string | null): string {
+  if (!layout) return '';
+  if (Array.isArray(layout)) {
+    const labels = ['[0] 前方', '[1] 右侧', '[2] 后方', '[3] 左侧'];
+    return layout
+      .slice(0, 4)
+      .map((item, idx) => `${labels[idx]}：${String(item || '').trim()}`)
+      .filter((line) => !line.endsWith('：'))
+      .join('\n');
+  }
+  return String(layout).trim();
+}
 
 export const CharacterSpecSchema = z.object({
   characterId: z.string().describe('角色唯一标识符，格式如 char_xxx'),
@@ -68,6 +85,11 @@ export const LocationSpecSchema = z.object({
   atmosphere: z.string().describe('空间情绪与氛围影调'),
   appearanceSummary: z.string().describe('场景空间物理外观概况'),
   spatialLayout: SpatialLayoutSchema.optional(),
+  spatialImages: z
+    .array(z.string())
+    .length(4)
+    .optional()
+    .describe('可选4面墙定妆参考图数组：[0]=前方主视角(默认imageUrl)，[1]=右侧墙面，[2]=后方墙面，[3]=左侧墙面'),
   promptZh: z.string().describe('场景空间纯净视觉质感（严格100~130汉字，一段纯中文连贯自然语言）：建筑风貌形制、核心视觉地标置景、真实PBR物理材质（老木开裂/夯土斑驳/石板漫水光）、主导冷暖光影色彩与阴翳层次。严禁包含任何“面向某物时左侧/右侧/后方/原点”等空间几何结构坐标（此类信息归属 spatialLayout）、严禁包含相机焦段等下游渲染外壳、严禁输出结构小标题或标号。'),
   subScenes: z.array(z.string()).optional().default([]).describe('该母场景涵盖的剧本场次子机位/偏房角落列表（如：["主大堂/会客区", "侧廊/内室"]）'),
   sceneIds: z.array(z.string()).default([]),

@@ -80,7 +80,13 @@ export const shotMotionPromptStep = createStep({
         (currentShot.locationId && (l.locationId === currentShot.locationId || l.id === currentShot.locationId)) ||
         (locNameOrId && (l.name === locNameOrId || l.locationId === locNameOrId || l.id === locNameOrId))
     );
-    const locationSpatialLayout = String(matchedLocation?.spatialLayout || '').trim() || undefined;
+    const rawLayout = matchedLocation?.spatialLayout;
+    const locationSpatialLayout = Array.isArray(rawLayout)
+      ? rawLayout
+          .slice(0, 4)
+          .map((item: any, idx: number) => `${['[0] 前方', '[1] 右侧', '[2] 后方', '[3] 左侧'][idx]}：${String(item || '').trim()}`)
+          .join('；')
+      : String(rawLayout || '').trim() || undefined;
 
     const envLock = currentClip.shootingScript?.environmentLock;
     const formatEnvDirective = (d: any) => (typeof d === 'string' ? d : d?.instruction || d?.label || '');

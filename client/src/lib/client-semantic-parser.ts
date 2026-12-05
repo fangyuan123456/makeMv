@@ -80,7 +80,13 @@ export function extractSortedEntities(entities?: EntityContainer | null): Mentio
           identity: l.identity || l.atmosphere,
           imageUrl: l.imageUrl || l.referenceImageUrl,
           promptZh: l.promptZh,
-          spatialLayout: l.spatialLayout,
+          spatialLayout: Array.isArray(l.spatialLayout)
+            ? l.spatialLayout
+                .slice(0, 4)
+                .map((s: any, idx: number) => `${['前', '右', '后', '左'][idx]}:${String(s || '').trim()}`)
+                .filter((x: string) => !x.endsWith(':'))
+                .join(' | ')
+            : l.spatialLayout,
         });
       }
     }

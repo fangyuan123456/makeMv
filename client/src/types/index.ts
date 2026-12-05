@@ -110,7 +110,7 @@ export interface ExtractedLocation {
   name: string;
   atmosphere: string;
   appearanceSummary: string;
-  spatialLayout?: string;
+  spatialLayout?: string[] | string;
   promptZh: string;
   sceneIds: string[];
   referenceImageUrl?: string;

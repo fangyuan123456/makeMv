@@ -255,12 +255,12 @@ export function buildReferenceMappingSection(references: KeyframeReferenceEntry[
       }
       case 'location': {
         const label = ref.name ? `「${ref.name}」` : '场景';
-        return `- ${tag} 为${label}环境美术与材质母本：仅提取其建筑材质、空间质感与光色风格；严禁复刻其原始拍摄机位，本镜头的摄影机角度（俯仰/平视/特写）、拍摄朝向与人物站位完全以本镜台本为准。`;
+        return `- ${tag} 为${label}环境母本：仅保持其材质质感与光影影调一致；机位角度、景深虚化与人物站位严格按本镜指令重拍。`;
       }
       case 'character': {
         const label = ref.name ? `「${ref.name}」` : '角色';
         const desc = ref.identity ? `（${ref.identity}）` : '';
-        return `- ${tag} 为${label}${desc}定妆基准：仅提取单一人脸骨相五官、发型与服装款式特征；【严禁复刻定妆图中的全身站立骨架】，当前镜头的肢体姿态、关节折叠、重心受力与道具握持完全以本镜头台本动作指令为准！`;
+        return `- ${tag} 为${label}${desc}人物基准：保持五官、发型、服装与随身饰品一致；肢体姿态与道具握持严格按本镜指令重绘。`;
       }
       case 'item': {
         const label = ref.name ? `「${ref.name}」` : '道具';

@@ -123,7 +123,9 @@ export const updateEntity = (req: Request, res: Response) => {
       target.atmosphere = updates.atmosphere;
     }
     if (updates.spatialLayout !== undefined) {
-      target.spatialLayout = String(updates.spatialLayout || '');
+      target.spatialLayout = Array.isArray(updates.spatialLayout)
+        ? [0, 1, 2, 3].map((idx) => String(updates.spatialLayout[idx] || ''))
+        : String(updates.spatialLayout || '');
     }
     if (updates.referenceImageUrl !== undefined) {
       if (!updates.referenceImageUrl) {

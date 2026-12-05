@@ -81,7 +81,26 @@ const shotKeyframeStep = createStep({
       };
     }
 
-    const lookdevEntities = store.getArtifact<any>(input.projectId, 'lookdev_entities') || {};
+    const rawLookdevEntities = store.getArtifact<any>(input.projectId, 'lookdev_entities') || {};
+    let lookdevEntities = rawLookdevEntities;
+    const savedProj = guideSlot?.spatialProjection;
+    if (savedProj && savedProj.includeWallAssets !== false && typeof savedProj.targetWallIndex === 'number') {
+      const locId = targetShot.locationId || targetClip.locationId;
+      const locName = String(targetShot.location || targetClip.location || '').trim();
+      const locs = Array.isArray(rawLookdevEntities.locations) ? rawLookdevEntities.locations : [];
+      const idx = locs.findIndex(
+        (l: any) =>
+          (locId && (l.locationId === locId || l.id === locId)) ||
+          (locName && l.name?.trim() === locName)
+      );
+      if (idx >= 0) {
+        const wallImg = locs[idx]?.spatialImages?.[savedProj.targetWallIndex];
+        if (wallImg) {
+          lookdevEntities = JSON.parse(JSON.stringify(rawLookdevEntities));
+          lookdevEntities.locations[idx].imageUrl = wallImg;
+        }
+      }
+    }
     const rawPrompt = normalizeAtMentionsToBraces(
       input.customPrompt?.trim() ||
         guideSlot.prompt?.trim() ||

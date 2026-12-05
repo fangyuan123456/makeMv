@@ -309,7 +309,7 @@ export async function updateEntity(
     referenceImageUrl?: string;
     appearanceSummary?: string;
     atmosphere?: string;
-    spatialLayout?: string;
+    spatialLayout?: string[] | string;
   }
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/projects/${encodeURIComponent(projectId)}/entities/update`, {

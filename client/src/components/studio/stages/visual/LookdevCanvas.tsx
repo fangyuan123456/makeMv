@@ -65,6 +65,16 @@ interface ActiveEntityModal {
   selectedVersionId?: string;
 }
 
+const normalizeSpatialTuple = (raw: unknown): [string, string, string, string] => {
+  if (Array.isArray(raw)) {
+    return [0, 1, 2, 3].map((i) => String(raw[i] || '')) as [string, string, string, string];
+  }
+  return [typeof raw === 'string' ? raw : '', '', '', ''];
+};
+
+const areSpatialTuplesEqual = (a: [string, string, string, string], b: [string, string, string, string]) =>
+  a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+
 export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
   projectId,
   projectData,
@@ -79,7 +89,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'characters' | 'locations' | 'items'>('characters');
   const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
-  const [spatialDrafts, setSpatialDrafts] = useState<Record<string, string>>({});
+  const [spatialDrafts, setSpatialDrafts] = useState<Record<string, [string, string, string, string]>>({});
   const [voiceDrafts, setVoiceDrafts] = useState<Record<string, string>>({});
   const [isSavingSpatial, setIsSavingSpatial] = useState(false);
   const [uploadingEntityId, setUploadingEntityId] = useState<string | null>(null);
@@ -282,13 +292,9 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
     const draftPrompt = promptDrafts[locId];
     const isPromptMod = draftPrompt !== undefined && draftPrompt !== rawPrompt;
 
-    const rawSpatial = typeof loc.spatialLayout === 'string'
-      ? loc.spatialLayout
-      : typeof loc.spatialLayout === 'object' && loc.spatialLayout !== null
-      ? Object.values(loc.spatialLayout).filter(Boolean).join('；')
-      : String(loc.spatialLayout || '');
+    const rawSpatial = normalizeSpatialTuple(loc.spatialLayout);
     const draftSpatial = spatialDrafts[locId];
-    const isSpatialMod = draftSpatial !== undefined && draftSpatial !== rawSpatial;
+    const isSpatialMod = draftSpatial !== undefined && !areSpatialTuplesEqual(draftSpatial, rawSpatial);
 
     if (isPromptMod || isSpatialMod) {
       const patch: any = {};
@@ -426,7 +432,7 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
     const draft =
       spatialDrafts[locId] !== undefined
         ? spatialDrafts[locId]
-        : activeLoc?.spatialLayout || '';
+        : normalizeSpatialTuple(activeLoc?.spatialLayout);
     setIsSavingSpatial(true);
     try {
       await updateEntity(projectId, 'location', locId, { spatialLayout: draft });
@@ -637,24 +643,18 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
       promptDrafts[activeEntityId] !== origPrompt
   );
 
-  const rawSpatial = selectedLocation?.spatialLayout;
-  const origSpatialStr =
-    typeof rawSpatial === 'string'
-      ? rawSpatial
-      : typeof rawSpatial === 'object' && rawSpatial !== null
-      ? Object.values(rawSpatial).filter(Boolean).join('；')
-      : '';
-  const currentSpatialStr = selectedLocId
+  const origSpatialTuple = normalizeSpatialTuple(selectedLocation?.spatialLayout);
+  const currentSpatialTuple: [string, string, string, string] = selectedLocId
     ? spatialDrafts[selectedLocId] !== undefined
       ? spatialDrafts[selectedLocId]
-      : origSpatialStr
-    : '';
+      : origSpatialTuple
+    : ['', '', '', ''];
 
-  // 场景三维空间构造是否有改动 (纯文本比对)
+  // 场景三维空间构造是否有改动
   const isSpatialChanged = Boolean(
     selectedLocId &&
       spatialDrafts[selectedLocId] !== undefined &&
-      spatialDrafts[selectedLocId] !== origSpatialStr
+      !areSpatialTuplesEqual(spatialDrafts[selectedLocId], origSpatialTuple)
   );
 
   const selectedCharId = selectedCharacter
@@ -948,14 +948,10 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
               const currentPrompt = hasDraft ? promptDrafts[locId] : originalPrompt;
               const isModified = hasDraft && promptDrafts[locId] !== originalPrompt;
 
-              const rawSpatial = typeof loc.spatialLayout === 'string'
-                ? loc.spatialLayout
-                : typeof loc.spatialLayout === 'object' && loc.spatialLayout !== null
-                ? Object.values(loc.spatialLayout).filter(Boolean).join('；')
-                : String(loc.spatialLayout || '');
+              const rawSpatial = normalizeSpatialTuple(loc.spatialLayout);
               const hasSpatialDraft = spatialDrafts[locId] !== undefined;
               const currentSpatial = hasSpatialDraft ? spatialDrafts[locId] : rawSpatial;
-              const isSpatialModified = hasSpatialDraft && spatialDrafts[locId] !== rawSpatial;
+              const isSpatialModified = hasSpatialDraft && !areSpatialTuplesEqual(spatialDrafts[locId], rawSpatial);
 
               return (
                 <LocationCard
@@ -1010,8 +1006,13 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
                     setPromptDrafts((prev) => ({ ...prev, [locId]: val }));
                   }}
                   onRevertPrompt={() => handleRevertPrompt(locId)}
-                  onSpatialDraftChange={(val) => {
-                    setSpatialDrafts((prev) => ({ ...prev, [locId]: val }));
+                  onSpatialDraftChange={(idx, val) => {
+                    setSpatialDrafts((prev) => {
+                      const base = prev[locId] ?? normalizeSpatialTuple(loc.spatialLayout);
+                      const nextTuple: [string, string, string, string] = [...base] as [string, string, string, string];
+                      nextTuple[idx] = val;
+                      return { ...prev, [locId]: nextTuple };
+                    });
                   }}
                   onRevertSpatial={() => {
                     setSpatialDrafts((prev) => {
@@ -1624,22 +1625,41 @@ export const LookdevCanvas: React.FC<LookdevCanvasProps> = ({
                           </button>
                         )}
                       </div>
-                      <textarea
-                        value={currentSpatialStr}
-                        onChange={(e) =>
-                          setSpatialDrafts((prev) => ({
-                            ...prev,
-                            [locId]: e.target.value,
-                          }))
-                        }
-                        placeholder="标准五段式收束：【入场路径】... 【核心地标】... 【画左立面】... 【画右立面】... 【背景阻隔】..."
-                        rows={4}
-                        className={`w-full min-h-20 max-h-64 overflow-y-auto [field-sizing:content] text-xs text-slate-800 rounded-xl p-2.5 focus:outline-none leading-relaxed resize-y font-sans transition-colors ${
-                          isSpatialChanged
-                            ? 'border-2 border-amber-400/90 bg-amber-50/20 focus:ring-2 focus:ring-amber-400/30'
-                            : 'border border-indigo-200/90 bg-white focus:ring-1 focus:ring-indigo-500'
-                        }`}
-                      />
+                      <div className="space-y-2">
+                        {(['[0] 前方 (定妆默认视角)', '[1] 右侧 (90°)', '[2] 后方 (180° 入口)', '[3] 左侧 (270°)'] as const).map(
+                          (label, idx) => (
+                            <div key={label} className="space-y-1">
+                              <span className="text-[10px] font-mono font-semibold text-indigo-800">{label}</span>
+                              <input
+                                type="text"
+                                value={currentSpatialTuple[idx] ?? ''}
+                                onChange={(e) =>
+                                  setSpatialDrafts((prev) => {
+                                    const base = prev[locId] ?? origSpatialTuple;
+                                    const nextTuple: [string, string, string, string] = [...base] as [string, string, string, string];
+                                    nextTuple[idx] = e.target.value;
+                                    return { ...prev, [locId]: nextTuple };
+                                  })
+                                }
+                                placeholder={
+                                  idx === 0
+                                    ? '正对入口的核心地标与背景'
+                                    : idx === 1
+                                    ? '正视前方时的右侧立面'
+                                    : idx === 2
+                                    ? '机位背后入口或后墙（出图不画）'
+                                    : '正视前方时的左侧立面'
+                                }
+                                className={`w-full text-xs text-slate-800 rounded-xl px-2.5 py-1.5 focus:outline-none font-sans transition-colors ${
+                                  isSpatialChanged
+                                    ? 'border-2 border-amber-400/90 bg-amber-50/20 focus:ring-2 focus:ring-amber-400/30'
+                                    : 'border border-indigo-200/90 bg-white focus:ring-1 focus:ring-indigo-500'
+                                }`}
+                              />
+                            </div>
+                          )
+                        )}
+                      </div>
                       <p className="text-[10px] text-indigo-600/90 leading-tight">
                         * 场景客观相对拓扑事实底座，供下游分镜镜头按具体拍摄机位动态投影视锥，不影响场景出图。
                       </p>

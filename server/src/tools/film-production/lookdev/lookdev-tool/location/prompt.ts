@@ -25,13 +25,20 @@ export function buildSceneAtmospherePrompt(
     .trim()
     .replace(/[，,。；;]+$/, '');
   const cleanArtStyle = artStyle?.trim() ? `画风：${artStyle.trim()}。` : '';
-  // 剔除【入场路径】槽位，避免生图模型把门扉/入口画在前景形成“隔门框外窥”构图
-  const cleanedLayout = (location.spatialLayout || '')
-    .replace(/【入场路径】[:：]?[^【]*/g, '')
-    .trim();
-  const layout = cleanedLayout
-    ? `空间布局依据：${cleanedLayout}。按此布局安排地标，不机械照搬参考图中冲突的位置。`
-    : '';
+  // 默认定妆图固定取 index=0（前方）视角：只喂 [0]前方、[3]画面左侧、[1]画面右侧，严格剔除 [2]机位背后入口
+  let layout = '';
+  if (Array.isArray(location.spatialLayout)) {
+    const [front, right, _back, left] = location.spatialLayout;
+    const parts = [
+      front?.trim() ? `前方正中：${front.trim()}` : '',
+      left?.trim() ? `画面左侧：${left.trim()}` : '',
+      right?.trim() ? `画面右侧：${right.trim()}` : '',
+    ].filter(Boolean);
+    layout = parts.length > 0 ? `空间布局依据：${parts.join('；')}。` : '';
+  } else if (typeof (location.spatialLayout as unknown) === 'string') {
+    const cleaned = String(location.spatialLayout).replace(/【入场路径】[:：]?[^【]*/g, '').trim();
+    layout = cleaned ? `空间布局依据：${cleaned}。` : '';
+  }
 
   if (!hasReferenceImage) {
     return `${coreContent}。${layout}置身空间内部广角空镜。${cleanArtStyle}`.trim();

@@ -17,7 +17,7 @@ export interface LocationCardProps {
   isSpecExtracting: boolean;
   isModified?: boolean;
   currentPrompt: string;
-  currentSpatial?: string;
+  currentSpatial?: [string, string, string, string];
   isSpatialModified?: boolean;
   activeRefineEntityId: string | null;
   refineInput: string;
@@ -41,7 +41,7 @@ export interface LocationCardProps {
   onExtractSpec: () => void;
   onPromptDraftChange: (val: string) => void;
   onRevertPrompt: () => void;
-  onSpatialDraftChange?: (val: string) => void;
+  onSpatialDraftChange?: (idx: 0 | 1 | 2 | 3, val: string) => void;
   onRevertSpatial?: () => void;
   onGenerate: () => void;
   onRetryTask?: (taskId: string) => void;
@@ -58,7 +58,7 @@ export const LocationCard: React.FC<LocationCardProps> = ({
   isSpecExtracting,
   isModified,
   currentPrompt,
-  currentSpatial,
+  currentSpatial = ['', '', '', ''],
   isSpatialModified,
   activeRefineEntityId,
   refineInput,
@@ -400,14 +400,30 @@ export const LocationCard: React.FC<LocationCardProps> = ({
             )}
           </div>
         </div>
-        <textarea
-          value={currentSpatial ?? ''}
-          onClick={(e) => e.stopPropagation()}
-          onChange={(e) => onSpatialDraftChange?.(e.target.value)}
-          rows={3}
-          placeholder="标准五段式收束：【入场路径】... 【核心地标】... 【画左立面】... 【画右立面】... 【背景阻隔】..."
-          className="w-full text-xs text-slate-700 bg-transparent border-0 rounded-lg p-0 focus:outline-none focus:ring-0 resize-none leading-relaxed placeholder:text-slate-400 select-text font-sans"
-        />
+        <div className="space-y-1.5" onClick={(e) => e.stopPropagation()}>
+          {(['[0] 前方', '[1] 右侧', '[2] 后方', '[3] 左侧'] as const).map((label, idx) => (
+            <div key={label} className="flex items-start gap-1.5">
+              <span className="text-[10px] font-mono text-indigo-700 bg-indigo-100/70 px-1.5 py-0.5 rounded shrink-0 mt-0.5">
+                {label}
+              </span>
+              <input
+                type="text"
+                value={currentSpatial[idx] ?? ''}
+                onChange={(e) => onSpatialDraftChange?.(idx as 0 | 1 | 2 | 3, e.target.value)}
+                placeholder={
+                  idx === 0
+                    ? '默认定妆正视方向（核心地标与背景）'
+                    : idx === 1
+                    ? '正视前方时的右侧立面陈设'
+                    : idx === 2
+                    ? '机位背后入口/后墙（出图不画）'
+                    : '正视前方时的左侧立面陈设'
+                }
+                className="flex-1 min-w-0 text-[11px] text-slate-700 bg-white/80 border border-indigo-100 rounded-md px-1.5 py-0.5 focus:outline-none focus:ring-1 focus:ring-indigo-400 select-text font-sans"
+              />
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* 底部按钮 */}
